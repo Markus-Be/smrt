@@ -102,7 +102,7 @@ class Protocol:
         8704:  ('hex',   'vlan_enabled', 0),
         8705:  ('vlan',  'vlan', 	1,	"Configure VLAN Membership"),
         8706:  ('pvid',  'pvid',	0),
-        8707:  ('str',   'vlan_filler',	0),
+        8707:  ('dec',   'vlan_max',	0),
         12288: ('dec',   'qos1',	0),
         12289: ('hex',   'qos2',	0),
         12544: ('hex',   'bandwidth_in', 0),

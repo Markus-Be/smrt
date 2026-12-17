@@ -115,22 +115,28 @@ class Switch:
                               % (dtype, self.explain(header['error_code'])))
         return [v for t, v in tlvs if t == dtype and v]
 
-    def scan(self, numbers, progress=lambda number: None):
-        """Read requests only. Yields (number, error code, [(type, value)]) of every answer"""
-        alive = 0
-        for count, number in enumerate(numbers):
+    def scan(self, numbers, passes, progress=lambda text: None):
+        """Read requests only. Yields (number, error code, [(type, value)]) of every answer.
+
+        Single packets do get lost, so silent numbers are asked again in later passes.
+        """
+        numbers = list(numbers)
+        for number in numbers:
             if number >> 8 in ACTION_BLOCKS:
                 raise SwitchError("number %d is not a setting" % number)
-            progress(number)
-            try:
-                header, tlvs = self.net.exchange(Protocol.GET, [(number, b'')], seconds=0.5)
-                alive = count
-                yield number, header['error_code'], tlvs
-            except ConnectionProblem:
-                # silence is normal for an unknown number; make sure that it is only that
-                if count - alive >= 16:
-                    self.get(PORT)
-                    alive = count
+        for turn in range(passes):
+            silent = []
+            for count, number in enumerate(numbers):
+                progress("pass %d of %d: %d of %d" % (turn + 1, passes, count + 1, len(numbers)))
+                try:
+                    header, tlvs = self.net.exchange(Protocol.GET, [(number, b'')], seconds=0.5)
+                    yield number, header['error_code'], tlvs
+                except ConnectionProblem:
+                    silent.append(number)
+                    # silence is normal for an unknown number; make sure that it is only that
+                    if len(silent) % 16 == 0:
+                        self.get(PORT)
+            numbers = silent
 
     def explain(self, code):
         return "error %d (%s)" % (code, ERRORS.get(code, 'unknown'))

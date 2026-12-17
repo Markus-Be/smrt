@@ -3,6 +3,7 @@
 import argparse, getpass, logging, os, re, sys
 from ipaddress import IPv4Address
 
+import describe
 import switch as sw
 from loglevel import loglevel
 from network import Network, InterfaceProblem, ConnectionProblem
@@ -56,6 +57,18 @@ def table(head, rows):
     widths = [max(map(len, c)) for c in zip(*rows)]
     for r in rows:
         print('  '.join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+
+
+def print_human(tlvs, shown=None):
+    """Every setting in a reply once; `shown` remembers them across replies"""
+    shown = set() if shown is None else shown
+    found = {}
+    for dtype, value in tlvs:
+        found.setdefault(dtype, []).append(value)
+    for dtype, values in found.items():
+        if dtype not in shown:
+            shown.add(dtype)
+            print('\n'.join(describe.lines(dtype, values)))
 
 
 class Cancelled(Exception):
@@ -306,32 +319,46 @@ def do_backup(s, a):
 
 def do_scan(s, a):
     numbers = sw.SCAN_ALL if a.all else sw.SCAN_QUICK
-    print("%d read requests, at most %d minute(s). Nothing is written."
-          % (len(numbers), len(numbers) * 0.5 // 60 + 1), file=sys.stderr)
+    passes = 2 if a.all else 3
+    print("%d numbers, silent ones are asked %d times, at most %d minutes. Nothing is written."
+          % (len(numbers), passes, len(numbers) * passes * 0.5 // 60 + 1), file=sys.stderr)
+    live = sys.stderr.isatty()
 
-    def progress(number):
-        if sys.stderr.isatty():
-            print("\r%5d " % number, end='', file=sys.stderr, flush=True)
-    answered, refused, values = 0, [], []
+    def progress(text):
+        if live:
+            print("\r" + text.ljust(40), end='', file=sys.stderr, flush=True)
+
+    def clear():
+        if live:
+            print("\r" + ' ' * 40 + "\r", end='', file=sys.stderr, flush=True)
+    answered, refused, shown = [], [], set()
     try:
-        for number, code, tlvs in s.scan(numbers, progress):
+        for number, code, tlvs in s.scan(numbers, passes, progress):
             if code:
                 refused.append("%d (%d)" % (number, code))
                 continue
-            answered += 1
-            values.append(number)
+            answered.append(number)
+            if a.human:
+                clear()
+                # the requested setting first, then what came along with it
+                print_human(sorted(tlvs, key=lambda x: x[0] != number) or [(number, b'')], shown)
+                continue
             name = Protocol.ids_tp.get(number, ('', '*** unknown ***'))[1]
             # some answers bring other settings along
             own = [v.hex() for t, v in tlvs if t == number]
             other = ["%d=%s" % (t, v.hex()) for t, v in tlvs if t != number]
-            print("\r%5d 0x%04x %-18s %s" % (number, number, name, ' '.join(own) or '(empty)')
+            clear()
+            print("%5d 0x%04x %-18s %s" % (number, number, name, ' '.join(own) or '(empty)')
                   + ("  also " + ' '.join(other) if other else ''))
     except ConnectionProblem:
+        clear()
         raise SwitchError("the switch stopped answering after number %s. If it stays silent, "
-                          "switch it off and on again" % (values[-1] if values else numbers[0]))
-    print("\n%d numbers answered, %d refused%s, %d silent." % (
-        answered, len(refused), ": " + ', '.join(refused) if refused else '',
-        len(numbers) - answered - len(refused)))
+                          "switch it off and on again" % (answered[-1] if answered else numbers[0]))
+    clear()
+    unknown = [n for n in answered if n not in Protocol.ids_tp]
+    print("\n%d numbers answered, %d refused%s, %d silent. Unknown: %s" % (
+        len(answered), len(refused), ": " + ', '.join(refused) if refused else '',
+        len(numbers) - len(answered) - len(refused), ', '.join(map(str, unknown)) or 'none'))
 
 
 def do_get(s, a):
@@ -344,6 +371,8 @@ def do_get(s, a):
     header, tlvs = s.net.exchange(Protocol.GET, [(dtype, b'')])
     if header['error_code']:
         print("error code", header['error_code'])
+    if a.human:
+        return print_human(tlvs)
     for t, v in tlvs:
         print((t, Protocol.ids_tp.get(t, ('', 'unknown'))[1], v.hex(':')))
 
@@ -371,8 +400,10 @@ def build_parser():
     add('check', do_check, "read all settings and check that their format is known (changes nothing)")
     p = add('get', do_get, "raw value of one setting, by name or number")
     p.add_argument('setting')
+    p.add_argument('--human', '-H', action='store_true', help="readable text instead of raw values")
 
     p = add('scan', do_scan, "look for undocumented settings (reads only)")
+    p.add_argument('--human', '-H', action='store_true', help="readable text instead of raw values")
     p.add_argument('--all', action='store_true', help="also try numbers nobody has reported, takes minutes")
 
     add('ports', do_ports, "show ports")

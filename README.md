@@ -116,8 +116,8 @@ current state; `./smrt.py COMMAND -h` explains the arguments.
 | `ip` | `ip --address 192.168.1.2 --mask 255.255.255.0 --gateway 192.168.1.1`, `ip --dhcp on` |
 | `passwd` | asks for the new password |
 | `save`, `reboot`, `backup FILE` | |
-| `scan` | `scan`, `scan --all`: which numbers does the switch answer? Reads only |
-| `get` | raw value by name or number: `get mirror`, `get 8707` |
+| `scan` | `scan`, `scan --all`: which numbers does the switch answer? Reads only. `-H` for readable text |
+| `get` | raw value by name or number: `get mirror`, `get 8707`, `get -H vlan` |
 
 The long options of earlier versions (`--vlan_name`, `--vlan_member`,
 `--vlan_tagged`, `--vlan_pvid`) still work.
@@ -142,12 +142,14 @@ and after each write the value is read back and compared.
 
 Tested on a TL-SG108E v1 (firmware 1.1.2 Build 20141017): `check` knows the
 format of every setting except the IGMP report suppression, which this switch
-does not have; `cable`, `loop` and `save` work, and saved settings survive a
-power cycle. The other write commands were not tried there.
+does not have. `scan --all` found no unknown setting; LED switch (12) and
+management VLAN (11) of newer models do not answer. `cable`, `loop`, `save`,
+`vlan-mode 8021q` and `vlan` (tagged) work, and saved settings survive a power
+cycle. The other write commands were not tried there.
 
 Experimental: `reboot` and `backup`. The cable test follows
 [pull request 12](https://github.com/philippechataignon/smrt/pull/12).
-Not implemented because the format is unknown: restore of a configuration,
+Not implemented, because a mistake can make the switch unusable: restore of a configuration,
 factory reset (use the button), firmware upgrade.
 
 TL-SG108E v1, according to its manual: two or more mirrored ports only with

@@ -2,11 +2,17 @@ import contextlib, io, os, sys, tempfile, unittest
 from unittest import mock
 
 sys.path[:0] = [os.path.join(os.path.dirname(__file__), '..'), os.path.dirname(__file__)]
+import describe
 import smrt
 from interfaces import list_interfaces, parse_sockaddr
 from fake_switch import FakeSwitch
 from network import Network
 from protocol import Protocol
+
+
+def sw_layout():
+    import switch
+    return switch.LAYOUT
 
 
 class FakeSocket:
@@ -220,12 +226,53 @@ class Test(unittest.TestCase):
         # no request that may reboot, reset, save or update
         self.assertEqual({t for t in asked if t >> 8 in (2, 3, 5, 6, 9)}, {2305})
         self.assertGreater(len(set(asked)), 800)
+        # single lost replies do not hide a setting
+        lost = set()
+        def lossy(p):
+            body = Protocol.split_tlvs(Protocol.split(Protocol.decode(p))[1])
+            t = body[0][0] if body else None
+            if t in (8704, 12544, 4355) and t not in lost:
+                lost.add(t)
+                return []
+            return real(p)
+        self.sw.handle = lossy
+        out = self.run_cli('-b', 'scan')
+        self.assertEqual(lost, {8704, 12544, 4355})
+        for t in lost:
+            self.assertIn('%5d 0x' % t, out)
+        self.assertIn('Unknown: 4355', out)
+        self.sw.handle = handle
         sets = self.sw.sets
         for n in ('773', '1280', '1536', '2304', 'reboot', 'password'):
             asked.clear()
             self.run_cli('get', n, ok=False)
             self.assertEqual(set(asked), {2305})
         self.assertEqual(self.sw.sets, sets + 6)          # logins only
+
+    def test_human(self):
+        def text(dtype, *rows): return describe.lines(dtype, [bytes.fromhex(r) for r in rows])
+        self.assertEqual(text(8705, '0001000000ff0000000044656661756c745f564c414e00',
+                              '0063000000c0000000c0564c414e393900'),
+                         ['802.1Q VLANs [8705]:', '    VLAN 1 "Default_VLAN": untagged 1-8, tagged none',
+                          '    VLAN 99 "VLAN99": untagged none, tagged 7-8'])
+        self.assertEqual(text(12544, '010000000000', '020000000000', '030100000400'),
+                         ['Ingress limit [12544]:', '    port 1-2: unlimited', '    port 3: 1024 kbit/s'])
+        self.assertIn('29932 good, 654 bad (2.1 %)', text(16384, '080106000073a900000000000074ec0000028e')[0])
+        # whatever does not fit stays raw
+        self.assertEqual(text(12800, '0102'), ['Storm control [12800]: raw 01:02'])
+        self.assertEqual(text(17152, '07'), ['Loop prevention [17152]: raw 07'])
+        self.assertEqual(text(4355, '2a'), ['*** unknown *** [4355]: raw 2a'])
+        self.sw.rows[4355] = {0: b'\x2a'}
+        out = self.run_cli('scan', '-H')
+        self.assertNotIn('0x', out)
+        self.assertIn('[4355]: raw 2a', out)
+        self.assertIn('IGMP groups [4353]: no entries', out)
+        self.assertEqual(out.count('Ports [4096]'), 1)
+        self.assertIn('MTU VLAN [8192]: off', self.run_cli('get', '-H', 'mtu_vlan'))
+        # every setting with a known layout has a text
+        for t in sw_layout():
+            for v in self.sw.rows[t].values():
+                self.assertNotIn('raw', describe.lines(t, [v])[0])
 
     def test_interfaces(self):
         self.assertTrue(list_interfaces())
