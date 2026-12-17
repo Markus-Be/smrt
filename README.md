@@ -103,6 +103,7 @@ current state; `./smrt.py COMMAND -h` explains the arguments.
 | `igmp` | `igmp on --suppression off` |
 | `loop` | `loop on` |
 | `mirror` | `mirror --to 8 --ingress 1 --egress 1`, `mirror --off` |
+| `cable` | `cable 3`, `cable 1-8` |
 | `vlan-mode` | `vlan-mode 8021q` (`off`, `port`, `mtu --uplink 1`) |
 | `vlan` | `vlan --vlan 20 --name IoT --member 1,5,6 --tagged 1 --pvid 5,6`, `vlan --vlan 20 --delete` |
 | `port-vlan` | `port-vlan 2 --ports 6,7`, `port-vlan 2 --delete` |
@@ -127,9 +128,15 @@ they were verified on a TL-SG108E v6; the password change follows
 Run `check` first on other hardware. A setting whose format differs is not written,
 and after each write the value is read back and compared.
 
-Not documented for old hardware, so treat as experimental: `save`, `reboot`,
-`backup`. Not implemented because the format is unknown: cable test,
-restore of a configuration, factory reset (use the button), firmware upgrade.
+Tested on a TL-SG108E v1 (firmware 1.1.2 Build 20141017): `check` knows the
+format of every setting except the IGMP report suppression, which this switch
+does not have; `cable`, `loop` and `save` work, and saved settings survive a
+power cycle. The other write commands were not tried there.
+
+Experimental: `reboot` and `backup`. The cable test follows
+[pull request 12](https://github.com/philippechataignon/smrt/pull/12).
+Not implemented because the format is unknown: restore of a configuration,
+factory reset (use the button), firmware upgrade.
 
 TL-SG108E v1, according to its manual: two or more mirrored ports only with
 `--ingress`; QoS modes `port` and `8021p` only; VLAN 1 cannot be changed;

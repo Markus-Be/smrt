@@ -14,9 +14,14 @@ def discover_switches(interface=None):
     net = Network(interface)
     net.send(Protocol.DISCOVERY, {})
     ret = []
+    seen = set()
     while True:
         try:
             header, payload = net.receive()
+            # one reply per switch, even if two interfaces hear it
+            if header['switch_mac'] in seen:
+                continue
+            seen.add(header['switch_mac'])
             ret.append((net.ip_address, net.host_mac, header, payload))
         except ConnectionProblem:
             break

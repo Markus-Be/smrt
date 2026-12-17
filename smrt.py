@@ -91,7 +91,7 @@ def do_check(s, a):
         try:
             values = s.get(dtype)
         except (SwitchError, ConnectionProblem) as e:
-            result = "FAIL  " + str(e)
+            result = ("n/a   not available on this switch" if dtype in sw.OPTIONAL else "FAIL  " + str(e))
         else:
             if dtype == sw.VLAN:
                 good = all(len(v) > sw.VLAN_HEAD for v in values)
@@ -153,6 +153,22 @@ def do_mirror(s, a):
     m = s.mirror()
     print("mirror to port %d, ingress of %s, egress of %s" % (m[0], show(m[1]), show(m[2]))
           if m else "mirror off")
+
+
+def do_cable(s, a):
+    ports = s.check_ports(a.ports)
+    confirm(a, "The test can interrupt the link of port(s) %s for a moment." % show(ports))
+    rows = []
+    for port in ports:
+        state, metres, raw = s.cable_test(port)
+        if a.dry_run:
+            continue
+        rows.append([port, state or '?', '?' if metres is None else metres,
+                     ' '.join(v.hex(':') for v in raw) or '-'])
+    if rows:
+        table(["port", "state", "metres", "raw"], rows)
+    if any(r[1] == '?' for r in rows):
+        raise SwitchError("no readable test result for some ports")
 
 
 def do_loop(s, a):
@@ -346,6 +362,8 @@ def build_parser():
     p.add_argument('--ingress', type=port_list, default=[], metavar='PORTS')
     p.add_argument('--egress', type=port_list, default=[], metavar='PORTS')
     p.add_argument('--off', action='store_true')
+    p = add('cable', do_cable, "cable test")
+    p.add_argument('ports', type=port_list, help="e.g. 3 or 1,2,5-8")
     p = add('loop', do_loop, "loop prevention")
     p.add_argument('state', type=on_off, nargs='?', metavar='on|off')
 

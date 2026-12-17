@@ -193,16 +193,26 @@ class Network:
         self.send(op_code, payload)
         wanted = {Protocol.DISCOVERY: Protocol.SET, Protocol.GET: Protocol.SET,
                   Protocol.LOGIN: Protocol.RETURN}[op_code]
-        result = []
+        result, previous, foreign = [], None, 0
         for header, tlvs in self.collect(wanted, seconds):
+            # everybody on the network sees every reply: take only the one to this request
             if header['switch_mac'] != self.header['switch_mac']:
                 continue
+            if any(header[k] != self.header[k] for k in ('host_mac', 'sequence_id')):
+                logger.debug('Ignoring a reply to another request: ' + str(header))
+                foreign += 1
+                continue
+            # a computer with two interfaces on the network gets every packet twice
+            if (header, tlvs) == previous:
+                continue
+            previous = (header, tlvs)
             self.header['token_id'] = header['token_id']
             result += tlvs
             # 1 = more packets follow
             if header['fragment_offset'] != 1:
                 return header, result
-        raise ConnectionProblem("no reply from switch " + self.switch_mac)
+        raise ConnectionProblem("no reply from switch " + self.switch_mac + (
+            " (but %d with another sequence number or host MAC, see -l debug)" % foreign if foreign else ""))
 
     def query(self, op_code, payload):
         self.send(op_code, payload)

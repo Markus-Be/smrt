@@ -108,6 +108,7 @@ class Protocol:
         12800: ('hex',   'storm',	0),
         16640: ('hex',   'mirror',	0),
         16384: ('stat',  'stats',	0),
+        16896: ('hex',   'cable_test',	0),
         17152: ('bool',  'loop_prev',	0),
     }
 
@@ -196,7 +197,7 @@ class Protocol:
         elif kind == 'pvid':
                 value = struct.unpack("!bh", value) if value else None
         elif kind == 'stat':
-            value = struct.unpack("!bbbiiii", value)
+            value = struct.unpack("!bbbIIII", value)
         elif kind == 'bool':
             if   len(value) == 0:
                 pass

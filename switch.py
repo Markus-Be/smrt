@@ -20,7 +20,7 @@ PORT, IGMP, IGMP_GROUPS, IGMP_SUPPRESSION, LAG = 4096, 4352, 4353, 4354, 4608
 MTU_VLAN, PORT_VLAN_MODE, PORT_VLAN = 8192, 8448, 8449
 VLAN_MODE, VLAN, PVID = 8704, 8705, 8706
 QOS_MODE, QOS_PRIORITY, RATE_IN, RATE_OUT, STORM = 12288, 12289, 12544, 12545, 12800
-STATS, MIRROR, LOOP = 16384, 16640, 17152
+STATS, MIRROR, CABLE, LOOP = 16384, 16640, 16896, 17152
 
 # type: (bytes per row, length of the key at the start of a row)
 LAYOUT = {
@@ -30,23 +30,33 @@ LAYOUT = {
     RATE_IN: (6, 1), RATE_OUT: (6, 1), STORM: (9, 1),
     STATS: (19, 1), MIRROR: (10, 0), LOOP: (1, 0),
 }
+OPTIONAL = {IGMP_SUPPRESSION}  # not answered by a TL-SG108E v1
 VLAN_HEAD = 10  # id, members, tagged; then the name
 
 SPEEDS = {'auto': 1, '10half': 2, '10full': 3, '100half': 4, '100full': 5, '1000full': 6}
 SPEED_NAMES = {0: 'down', **{v: k for k, v in SPEEDS.items()}}
 QOS_MODES = {'port': 0, '8021p': 1, 'dscp': 2}
+# from the web page of newer models
+CABLE_STATES = {0: 'no cable', 1: 'normal', 2: 'open', 3: 'short', 4: 'open+short', 5: 'cross cable',
+                255: 'not tested'}
 STORM_TYPES = ('unicast', 'multicast', 'broadcast')  # order of the flags on the wire
 MAX_RATE = 1000000
 
 ERRORS = {
     1: 'request not supported', 3: 'incomplete request', 4: 'ports not allowed for this group',
+    5: 'wrong user name or password', 6: 'invalid IP address', 7: 'wrong user name or password',
+    8: 'invalid token', 9: 'invalid mask', 10: 'invalid gateway',
     7205: 'port is the mirror destination', 7206: 'port is mirrored',
     7401: 'port is in another port based VLAN', 7403: 'port has a bandwidth limit',
     7404: 'port has storm control', 7405: 'ports have different QoS priorities',
     7406: 'ports have different speeds', 7407: 'half duplex is not possible in a LAG',
+    7402: 'port is used for mirroring', 7412: 'a LAG needs at least two ports',
+    7413: 'a LAG has at most four ports', 7414: 'port is in another LAG',
+    7419: 'not possible in VLAN mode mtu',
     7410: 'auto and fixed speed mixed', 7415: 'a LAG needs at least two ports',
     7417: 'ports have different flow control', 7418: 'enabled and disabled ports mixed',
-    7503: 'wrong credentials or value refused', 7505: 'VLAN table is full',
+    7503: 'wrong credentials, VLAN does not exist or value refused', 7505: 'VLAN table is full',
+    7900: 'speed and flow control do not fit', 7901: 'speed not possible in a LAG',
 }
 
 
@@ -321,6 +331,22 @@ class Switch:
         if not ingress and not egress:
             raise SwitchError("name the mirrored ports with --ingress and/or --egress")
         self.put(MIRROR, [struct.pack('!BBII', 1, dest, mask(ingress), mask(egress))])
+
+    def cable_test(self, port):
+        """Returns (state, metres, raw values); state and metres are None if unreadable.
+
+        Format from https://github.com/philippechataignon/smrt/pull/12:
+        authenticated request with port, 1, 0 (4 bytes); answer port, state, length.
+        """
+        _, tlvs = self.command([(CABLE, struct.pack('!BBI', port, 1, 0))], seconds=15)
+        if self.dry_run:
+            return None, None, []
+        raw = [v for t, v in tlvs if t == CABLE and v]
+        for v in raw:
+            if len(v) >= 3 and v[0] == port:
+                return (CABLE_STATES.get(v[1], 'unknown (%d)' % v[1]),
+                        int.from_bytes(v[2:], 'big'), raw)
+        return None, None, raw
 
     def loop_prevention(self):
         return self.one(LOOP)[0] == 1
