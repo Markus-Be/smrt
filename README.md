@@ -116,7 +116,8 @@ current state; `./smrt.py COMMAND -h` explains the arguments.
 | `ip` | `ip --address 192.168.1.2 --mask 255.255.255.0 --gateway 192.168.1.1`, `ip --dhcp on` |
 | `passwd` | asks for the new password |
 | `save`, `reboot`, `backup FILE` | |
-| `get` | raw value by name or number: `get mirror`, `get 16896` |
+| `scan` | `scan`, `scan --all`: which numbers does the switch answer? Reads only |
+| `get` | raw value by name or number: `get mirror`, `get 8707` |
 
 The long options of earlier versions (`--vlan_name`, `--vlan_member`,
 `--vlan_tagged`, `--vlan_pvid`) still work.

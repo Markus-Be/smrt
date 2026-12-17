@@ -304,13 +304,43 @@ def do_backup(s, a):
     print("%d bytes written to %s" % (len(data), a.file))
 
 
+def do_scan(s, a):
+    numbers = sw.SCAN_ALL if a.all else sw.SCAN_QUICK
+    print("%d read requests, at most %d minute(s). Nothing is written."
+          % (len(numbers), len(numbers) * 0.5 // 60 + 1), file=sys.stderr)
+
+    def progress(number):
+        if sys.stderr.isatty():
+            print("\r%5d " % number, end='', file=sys.stderr, flush=True)
+    answered, refused, values = 0, [], []
+    try:
+        for number, code, tlvs in s.scan(numbers, progress):
+            if code:
+                refused.append("%d (%d)" % (number, code))
+                continue
+            answered += 1
+            values.append(number)
+            name = Protocol.ids_tp.get(number, ('', '*** unknown ***'))[1]
+            # some answers bring other settings along
+            own = [v.hex() for t, v in tlvs if t == number]
+            other = ["%d=%s" % (t, v.hex()) for t, v in tlvs if t != number]
+            print("\r%5d 0x%04x %-18s %s" % (number, number, name, ' '.join(own) or '(empty)')
+                  + ("  also " + ' '.join(other) if other else ''))
+    except ConnectionProblem:
+        raise SwitchError("the switch stopped answering after number %s. If it stays silent, "
+                          "switch it off and on again" % (values[-1] if values else numbers[0]))
+    print("\n%d numbers answered, %d refused%s, %d silent." % (
+        answered, len(refused), ": " + ', '.join(refused) if refused else '',
+        len(numbers) - answered - len(refused)))
+
+
 def do_get(s, a):
     """Raw read, output like the original smrt"""
     dtype = int(a.setting) if a.setting.isdigit() else Protocol.tp_ids.get(a.setting)
     if dtype is None:
         raise SwitchError("unknown setting. Known: " + ' '.join(Protocol.tp_ids))
-    if dtype in (sw.SAVE, sw.REBOOT):
-        raise SwitchError("use the command of that name")
+    if dtype >> 8 in sw.ACTION_BLOCKS and dtype != sw.TOKEN:
+        raise SwitchError("number %d is an action or a secret, not a setting; it is not queried" % dtype)
     header, tlvs = s.net.exchange(Protocol.GET, [(dtype, b'')])
     if header['error_code']:
         print("error code", header['error_code'])
@@ -341,6 +371,9 @@ def build_parser():
     add('check', do_check, "read all settings and check that their format is known (changes nothing)")
     p = add('get', do_get, "raw value of one setting, by name or number")
     p.add_argument('setting')
+
+    p = add('scan', do_scan, "look for undocumented settings (reads only)")
+    p.add_argument('--all', action='store_true', help="also try numbers nobody has reported, takes minutes")
 
     add('ports', do_ports, "show ports")
     p = add('port', do_port, "enable or disable ports, set speed and flow control")

@@ -204,6 +204,29 @@ class Test(unittest.TestCase):
         self.assertIn('not in the network', self.run_cli('loop'))
         self.run_cli('-s', '09:09:09:09:09:09', 'loop', ok=False)
 
+    def test_scan(self):
+        real, asked = self.sw.handle, []
+        def handle(p):
+            head, body = Protocol.split(Protocol.decode(p))
+            if Protocol.interpret_header(head)['op_code'] == 1:
+                asked.extend(t for t, _ in Protocol.split_tlvs(body))
+            return real(p)
+        self.sw.handle = handle
+        self.sw.rows[17000] = {0: b'\x2a'}
+        self.sw.rows[4355] = {0: b'\x2a'}
+        out = self.run_cli('scan')
+        self.assertRegex(out, r'4355 0x1103 \*\*\* unknown \*\*\* +2a')
+        self.run_cli('scan', '--all')
+        # no request that may reboot, reset, save or update
+        self.assertEqual({t for t in asked if t >> 8 in (2, 3, 5, 6, 9)}, {2305})
+        self.assertGreater(len(set(asked)), 800)
+        sets = self.sw.sets
+        for n in ('773', '1280', '1536', '2304', 'reboot', 'password'):
+            asked.clear()
+            self.run_cli('get', n, ok=False)
+            self.assertEqual(set(asked), {2305})
+        self.assertEqual(self.sw.sets, sets + 6)          # logins only
+
     def test_interfaces(self):
         self.assertTrue(list_interfaces())
         # the byte layouts of Linux (little endian) and macOS

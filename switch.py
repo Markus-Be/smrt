@@ -38,6 +38,16 @@ SPEEDS = {'auto': 1, '10half': 2, '10full': 3, '100half': 4, '100full': 5, '1000
 SPEED_NAMES = {0: 'down', **{v: k for k, v in SPEEDS.items()}}
 QOS_MODES = {'port': 0, '8021p': 1, 'dscp': 2}
 # from the web page of newer models
+# Blocks of numbers that do something instead of reporting a value: login (2), files and
+# reboot (3), factory reset (5), firmware (6), save (9). Even a read request may trigger
+# them, so they are never queried.
+ACTION_BLOCKS = {2, 3, 5, 6, 9}
+# numbers that other models or the vendor utility use, in blocks that only hold settings
+SCAN_QUICK = [*range(1, 17), 4096, *range(4352, 4357), 4608, 4609, 8192, 8193, *range(8448, 8452),
+              *range(8704, 8714), 12288, 12289, 12290, 12544, 12545, 12546, 12800, 12801,
+              13056, 13312, 13568, 13824, 14080, 14336, 14592, 14848, 15104,
+              16384, 16385, 16640, 16641, 17152, 17153, 17408, 17664]
+SCAN_ALL = [b * 256 + n for b in [0, *range(0x10, 0x48)] for n in range(16) if b or n]
 CABLE_STATES = {0: 'no cable', 1: 'normal', 2: 'open', 3: 'short', 4: 'open+short', 5: 'cross cable',
                 255: 'not tested'}
 STORM_TYPES = ('unicast', 'multicast', 'broadcast')  # order of the flags on the wire
@@ -104,6 +114,23 @@ class Switch:
             raise SwitchError("switch refused to read setting %d: %s"
                               % (dtype, self.explain(header['error_code'])))
         return [v for t, v in tlvs if t == dtype and v]
+
+    def scan(self, numbers, progress=lambda number: None):
+        """Read requests only. Yields (number, error code, [(type, value)]) of every answer"""
+        alive = 0
+        for count, number in enumerate(numbers):
+            if number >> 8 in ACTION_BLOCKS:
+                raise SwitchError("number %d is not a setting" % number)
+            progress(number)
+            try:
+                header, tlvs = self.net.exchange(Protocol.GET, [(number, b'')], seconds=0.5)
+                alive = count
+                yield number, header['error_code'], tlvs
+            except ConnectionProblem:
+                # silence is normal for an unknown number; make sure that it is only that
+                if count - alive >= 16:
+                    self.get(PORT)
+                    alive = count
 
     def explain(self, code):
         return "error %d (%s)" % (code, ERRORS.get(code, 'unknown'))
