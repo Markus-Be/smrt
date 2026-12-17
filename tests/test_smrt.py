@@ -3,6 +3,7 @@ from unittest import mock
 
 sys.path[:0] = [os.path.join(os.path.dirname(__file__), '..'), os.path.dirname(__file__)]
 import smrt
+from interfaces import list_interfaces, parse_sockaddr
 from fake_switch import FakeSwitch
 from network import Network
 from protocol import Protocol
@@ -171,6 +172,17 @@ class Test(unittest.TestCase):
         self.run_cli('igmp', '--suppression', 'on', ok=False)
         self.sw.silent = {4352}
         self.assertIn('1 problem', self.run_cli('check'))
+
+    def test_interfaces(self):
+        self.assertTrue(list_interfaces())
+        # the byte layouts of Linux (little endian) and macOS
+        linux_ll = bytes.fromhex('1100 0000 02000000 0100 00 06 aabbccddeeff 0000')
+        mac_dl = bytes([20, 18, 4, 0, 6, 3, 6, 0]) + b'en0' + bytes.fromhex('aabbccddeeff') + bytes(3)
+        mac_in = bytes([16, 2, 0, 0, 192, 168, 0, 5]) + bytes(8)
+        if sys.byteorder == 'little':
+            self.assertEqual(parse_sockaddr(lambda n: linux_ll[:n], True), (17, 'aa:bb:cc:dd:ee:ff'))
+        self.assertEqual(parse_sockaddr(lambda n: mac_dl[:n], False), (18, 'aa:bb:cc:dd:ee:ff'))
+        self.assertEqual(parse_sockaddr(lambda n: mac_in[:n], False), (2, '192.168.0.5'))
 
     def test_lost_reply(self):
         self.sw.lose = 0

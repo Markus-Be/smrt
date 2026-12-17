@@ -11,6 +11,8 @@ Supposedly supported switches:
 * TL-SG1016DE (tested)
 * TL-SG1024DE
 
+Needs Python 3.8 or newer and no other packages.
+
 ## Discover switches
 
 ### Simple discovery

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 
-import netifaces
 import struct
 import socket, random, logging, sys, time
 
+from interfaces import list_interfaces
 from protocol import Protocol
 from binary import byte2ports,mac_to_str,mac_to_bytes
 
@@ -74,37 +74,28 @@ class Network:
             self.rs.settimeout(10)
 
     def get_interface(self, interface=None):
+        found = list_interfaces()
+        logger.debug("interfaces: " + repr(found))
         if interface is None:
-            interfaces = [i for i in netifaces.interfaces()
-                          if any('broadcast' in a for a in
-                                 netifaces.ifaddresses(i).get(netifaces.AF_INET, []))]
-            if len(interfaces) != 1:
-                msg = ["found %d usable interfaces. Use -i or --interface to specify the name" % len(interfaces)]
+            usable = [name for name, info in found.items() if {'mac', 'ip', 'broadcast'} <= info.keys()]
+            if len(usable) != 1:
+                msg = ["found %d usable interfaces. Use -i or --interface to specify the name" % len(usable)]
                 msg.append("Interfaces:")
-                for iface in interfaces:
-                    msg.append("    " + repr(iface))
+                for name in usable:
+                    msg.append("    %r %s" % (name, found[name]['ip']))
                 raise InterfaceProblem("\n".join(msg))
-            interface = interfaces[0]
-        elif interface not in netifaces.interfaces():
+            interface = usable[0]
+        elif interface not in found:
             raise InterfaceProblem("no such interface: " + interface)
 
-        addrs = netifaces.ifaddresses(interface)
-        logger.debug("addrs:" + repr(addrs))
-        if netifaces.AF_INET not in addrs:
-            raise InterfaceProblem("not AF_INET address")
-        if netifaces.AF_LINK not in addrs:
-            raise InterfaceProblem("not AF_LINK address")
+        info = found[interface]
+        for key, text in (('ip', 'IPv4 address'), ('mac', 'MAC address'), ('broadcast', 'broadcast address')):
+            if key not in info:
+                raise InterfaceProblem("%s has no %s" % (interface, text))
 
-        mac = addrs[netifaces.AF_LINK][0]['addr']
-        # take first address of interface
-        addr = addrs[netifaces.AF_INET][0]
-        if 'broadcast' not in addr or 'addr' not in addr:
-            raise InterfaceProblem("no addr or broadcast for address")
-        ip = addr['addr']
+        logger.debug("get_interface: %s %s %s " % (interface, info['ip'], info['mac']))
 
-        logger.debug("get_interface: %s %s %s " % (interface, ip, mac))
-
-        return interface, ip, mac
+        return interface, info['ip'], info['mac']
 
     def send(self, op_code, payload):
         self.sequence_id = (self.sequence_id + 1) % 1000
