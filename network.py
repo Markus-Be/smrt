@@ -1,7 +1,8 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 import netifaces
-import socket, random, logging
+import struct
+import socket, random, logging, sys, time
 
 from protocol import Protocol
 from binary import byte2ports,mac_to_str,mac_to_bytes
@@ -28,7 +29,7 @@ class Network:
         # - Specify MAC address ff:ff:ff:ff:ff:ff to go into "fake switch" mode, where we reply to other clients
 
         self.switch_mac = switch_mac
-        self.ip_address, self.host_mac = self.get_interface(interface)
+        self.interface, self.ip_address, self.host_mac = self.get_interface(interface)
 
         self.sequence_id = random.randint(0, 1000)
 
@@ -47,6 +48,14 @@ class Network:
             self.ss.settimeout(10)
         else:
             self.ss.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            if sys.platform == "darwin":
+                # macOS cannot bind to 255.255.255.255: use one wildcard socket
+                # for both directions, pinned to the interface (IP_BOUND_IF = 25)
+                self.ss.setsockopt(socket.IPPROTO_IP, 25, socket.if_nametoindex(self.interface))
+                self.ss.bind(("", Network.UDP_RECEIVE_FROM_PORT))
+                self.ss.settimeout(10)
+                self.rs = self.ss
+                return
             self.ss.bind((self.ip_address, Network.UDP_RECEIVE_FROM_PORT))
 
         # Receiving socket
@@ -66,17 +75,19 @@ class Network:
 
     def get_interface(self, interface=None):
         if interface is None:
-            interfaces = netifaces.interfaces()
-            if "lo" in interfaces:
-                interfaces.remove("lo")
-            if len(interfaces) > 1:
-                msg = ["more than 1 interface. Use -i or --interface to specify the name"]
+            interfaces = [i for i in netifaces.interfaces()
+                          if any('broadcast' in a for a in
+                                 netifaces.ifaddresses(i).get(netifaces.AF_INET, []))]
+            if len(interfaces) != 1:
+                msg = ["found %d usable interfaces. Use -i or --interface to specify the name" % len(interfaces)]
                 msg.append("Interfaces:")
                 for iface in interfaces:
                     msg.append("    " + repr(iface))
                 raise InterfaceProblem("\n".join(msg))
+            interface = interfaces[0]
+        elif interface not in netifaces.interfaces():
+            raise InterfaceProblem("no such interface: " + interface)
 
-        settings = []
         addrs = netifaces.ifaddresses(interface)
         logger.debug("addrs:" + repr(addrs))
         if netifaces.AF_INET not in addrs:
@@ -93,7 +104,7 @@ class Network:
 
         logger.debug("get_interface: %s %s %s " % (interface, ip, mac))
 
-        return ip, mac
+        return interface, ip, mac
 
     def send(self, op_code, payload):
         self.sequence_id = (self.sequence_id + 1) % 1000
@@ -131,10 +142,67 @@ class Network:
     def receive_socket(self, socket):
         data = False
         try:
-            data, addr = socket.recvfrom(1500)
-        except:
+            data, addr = socket.recvfrom(4096)
+        except OSError:
             return False
         return data
+
+    def set_switch_mac(self, mac):
+        self.switch_mac = mac
+        self.header['switch_mac'] = mac_to_bytes(mac)
+
+    def drain(self):
+        """Throw away late replies, so they are not taken for the next answer"""
+        timeout = self.rs.gettimeout()
+        self.rs.setblocking(False)
+        try:
+            while self.receive_socket(self.rs):
+                pass
+        finally:
+            self.rs.settimeout(timeout)
+
+    def collect(self, op_code, seconds):
+        """Yield (header, [(type, bytes)]) of every valid reply with this op code"""
+        deadline = time.monotonic() + seconds
+        timeout = self.rs.gettimeout()
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return
+                self.rs.settimeout(left)
+                data = self.receive_socket(self.rs)
+                if not data:
+                    return
+                try:
+                    header, payload = Protocol.split(Protocol.decode(data))
+                    header = Protocol.interpret_header(header)
+                    tlvs = Protocol.split_tlvs(payload)
+                except (AssertionError, ValueError, struct.error):
+                    continue
+                logger.debug('Received Header:  ' + str(header))
+                logger.debug('Received Payload: ' + str([(t, v.hex()) for t, v in tlvs]))
+                if header['op_code'] == op_code:
+                    yield header, tlvs
+        finally:
+            self.rs.settimeout(timeout)
+
+    def exchange(self, op_code, payload, seconds=5):
+        """Send one request, return (header, [(type, bytes)]) of this switch's reply"""
+        self.drain()
+        self.send(op_code, payload)
+        wanted = {Protocol.DISCOVERY: Protocol.SET, Protocol.GET: Protocol.SET,
+                  Protocol.LOGIN: Protocol.RETURN}[op_code]
+        result = []
+        for header, tlvs in self.collect(wanted, seconds):
+            if header['switch_mac'] != self.header['switch_mac']:
+                continue
+            self.header['token_id'] = header['token_id']
+            result += tlvs
+            # 1 = more packets follow
+            if header['fragment_offset'] != 1:
+                return header, result
+        raise ConnectionProblem("no reply from switch " + self.switch_mac)
 
     def query(self, op_code, payload):
         self.send(op_code, payload)

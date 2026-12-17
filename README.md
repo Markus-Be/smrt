@@ -84,168 +84,57 @@ $ alias smrt='python ~/smrt/smrt.py --switch-mac 60:E3:27:83:25:3F  -i eth0 --us
 
 ## smrt.py
 
-### without command gives list of command
-
 ```
-$ ./smrt.py --username admin --password admin --interface==eth0 --switch-mac 01:01:01:01:01:01
-Actions: type hostname mac ip_addr ip_mask gateway firmware hardware dhcp num_ports v4 username password save get_token_id igmp_snooping ports trunk mtu_vlan vlan_enabled vlan pvid vlan_filler qos1 qos2 mirror stats loop_prev
-```
-
-### vlan
-
-```
-$ smrt vlan # use alias
-
-(8704, 'vlan_enabled', '01')
-(8705, 'vlan', [1, '1,2,3,4,5,6,7,8', '', 'Default_VLAN'])
-(8705, 'vlan', [90, '1,2,3,4,5,6,7,8', '', 'LAN'])
-(8705, 'vlan', [100, '1,2,3', '1', 'vlan_test_1'])
-(8707, 'vlan_filler', ' ')
+$ export SMRT_PASSWORD=...          # or wait for the prompt
+$ ./smrt.py -i enp3s0 check         # reads everything, changes nothing
+$ ./smrt.py -i enp3s0 -n port 3 --speed 100full --flow off   # -n: dry run
 ```
 
-### pvid
+Options before the command: `-i` interface, `-s` MAC of the switch (only needed
+if there are several), `-u`/`-p` login, `-n` dry run, `-y` do not ask,
+`--save` save after the change. Every command without arguments shows the
+current state; `./smrt.py COMMAND -h` explains the arguments.
 
-```
-$ smrt pvid
-(8706, 'pvid', (1, 90))
-(8706, 'pvid', (2, 90))
-(8706, 'pvid', (3, 90))
-(8706, 'pvid', (4, 90))
-(8706, 'pvid', (5, 90))
-(8706, 'pvid', (6, 90))
-(8706, 'pvid', (7, 90))
-(8706, 'pvid', (8, 90))
-(8707, 'vlan_filler', ' ')
-```
+| Command | Example |
+| --- | --- |
+| `info`, `ports`, `stats`, `pvid` | show only |
+| `port` | `port 2,5-8 --state on --speed auto --flow off` |
+| `lag` | `lag 1 --ports 1,2`, `lag 1 --delete` |
+| `igmp` | `igmp on --suppression off` |
+| `loop` | `loop on` |
+| `mirror` | `mirror --to 8 --ingress 1 --egress 1`, `mirror --off` |
+| `vlan-mode` | `vlan-mode 8021q` (`off`, `port`, `mtu --uplink 1`) |
+| `vlan` | `vlan --vlan 20 --name IoT --member 1,5,6 --tagged 1 --pvid 5,6`, `vlan --vlan 20 --delete` |
+| `port-vlan` | `port-vlan 2 --ports 6,7`, `port-vlan 2 --delete` |
+| `qos` | `qos --mode port --ports 3 --priority 4` |
+| `bandwidth` | `bandwidth 3 --ingress 10240 --egress 0` (kbit/s, 0 = unlimited) |
+| `storm` | `storm 4 --types broadcast multicast --rate 640`, `storm 4 --off` |
+| `hostname` | `hostname sw-cellar` |
+| `ip` | `ip --address 192.168.1.2 --mask 255.255.255.0 --gateway 192.168.1.1`, `ip --dhcp on` |
+| `passwd` | asks for the new password |
+| `save`, `reboot`, `backup FILE` | |
+| `get` | raw value by name or number: `get mirror`, `get 16896` |
 
-### stats
+The long options of earlier versions (`--vlan_name`, `--vlan_member`,
+`--vlan_tagged`, `--vlan_pvid`) still work.
 
-```
-$ smrt stats
-(16384, 'stats', (1, 1, 6, 48, 0, 6356, 14))
-(16384, 'stats', (2, 1, 0, 0, 0, 0, 0))
-(16384, 'stats', (3, 1, 0, 0, 0, 0, 0))
-(16384, 'stats', (4, 1, 5, 6404, 0, 0, 14))
-(16384, 'stats', (5, 1, 0, 0, 0, 0, 0))
-(16384, 'stats', (6, 1, 0, 0, 0, 0, 0))
-(16384, 'stats', (7, 1, 0, 0, 0, 0, 0))
-(16384, 'stats', (8, 1, 0, 0, 0, 0, 0))
-```
+### What is verified
 
-### smrt ports
+The value layouts come from
+[escp-go](https://github.com/davidlukac/escp-go/blob/main/PROTOCOL.md), where
+they were verified on a TL-SG108E v6; the password change follows
+[rgl's captures](https://github.com/rgl/ansible-collection-tp-link-easy-smart-switch).
+Run `check` first on other hardware. A setting whose format differs is not written,
+and after each write the value is read back and compared.
 
-```
-$ smrt ports
-(4096, 'ports', '01:01:00:01:06:00:00')
-(4096, 'ports', '02:01:00:01:00:00:00')
-(4096, 'ports', '03:01:00:01:00:00:00')
-(4096, 'ports', '04:01:00:01:05:00:00')
-(4096, 'ports', '05:01:00:01:00:00:00')
-(4096, 'ports', '06:01:00:01:00:00:00')
-(4096, 'ports', '07:01:00:01:00:00:00')
-(4096, 'ports', '08:01:00:01:00:00:00')
-```
-## Set VLAN settings
+Not documented for old hardware, so treat as experimental: `save`, `reboot`,
+`backup`. Not implemented because the format is unknown: cable test,
+restore of a configuration, factory reset (use the button), firmware upgrade.
 
-### Syntax
+TL-SG108E v1, according to its manual: two or more mirrored ports only with
+`--ingress`; QoS modes `port` and `8021p` only; VLAN 1 cannot be changed;
+changes are lost on reboot unless they are saved.
 
-`smrt.py` shows parameters and can change them for VLANs if `--vlan` is present
+### Tests
 
-Specific VLAN parameters:
-
-* `--vlan`: vlan number (1-4093)
-* `--vlan_name`: acceptable vlan name for TP-Link switch 
-* `--vlan_member`: comma separated list without space of member ports. Ex: 1,2,4
-* `--vlan_tagged`: comma separated list without space of tagged ports. Ex: 1,2
-* `--vlan_pvid`: set pvid to `--vlan` for given ports
-
-### Example 1 : add new vlan 120
-
-```
-$ smrt vlan
-(8704, 'vlan_enabled', '01')
-(8705, 'vlan', [1, '1,2,3,4,5,6,7,8', '', 'Default_VLAN'])
-(8705, 'vlan', [90, '1,2,3,4,5,6,7,8', '', 'LAN'])
-(8705, 'vlan', [100, '1,2,3', '1', 'vlan_test_1'])
-(8707, 'vlan_filler', ' ')
-$ smrt vlan --vlan 120 --vlan_name "vlan_test_2" --vlan_member 1,4,5,6 --vlan_tagged 1
-(8704, 'vlan_enabled', '01')
-(8705, 'vlan', [1, '1,2,3,4,5,6,7,8', '', 'Default_VLAN'])
-(8705, 'vlan', [90, '1,2,3,4,5,6,7,8', '', 'LAN'])
-(8705, 'vlan', [100, '1,2,3', '1', 'vlan_test_1'])
-(8705, 'vlan', [120, '1,4,5,6', '1', 'vlan_test_2'])
-(8707, 'vlan_filler', ' ')
-```
-
-### Example 2 : change to pvid 120 for ports 5 and 6
-
-Note : vlan must exist (see example 1) before this command.
-
-```
-$ smrt pvid
-(8706, 'pvid', (1, 90))
-(8706, 'pvid', (2, 90))
-(8706, 'pvid', (3, 90))
-(8706, 'pvid', (4, 90))
-(8706, 'pvid', (5, 90))
-(8706, 'pvid', (6, 90))
-(8706, 'pvid', (7, 90))
-(8706, 'pvid', (8, 90))
-(8707, 'vlan_filler', ' ')
-$ smrt vlan --vlan 120 --vlan_pvid 5,6
-(8706, 'pvid', (1, 90))
-(8706, 'pvid', (2, 90))
-(8706, 'pvid', (3, 90))
-(8706, 'pvid', (4, 90))
-(8706, 'pvid', (5, 120))
-(8706, 'pvid', (6, 120))
-(8706, 'pvid', (7, 90))
-(8706, 'pvid', (8, 90))
-(8707, 'vlan_filler', ' ')
-```
-
-### Exemple 3 : remove vlan 120
-
-```
-$ smrt vlan --vlan 120 --delete
-(8704, 'vlan_enabled', '01')
-(8705, 'vlan', [1, '1,2,3,4,5,6,7,8', '', 'Default_VLAN'])
-(8705, 'vlan', [90, '1,2,3,4,5,6,7,8', '', 'LAN'])
-(8705, 'vlan', [100, '1,2,3', '1', 'vlan_test_1'])
-(8707, 'vlan_filler', ' ')
-```
-
-Note that, for PVID, corresponding ports are reinitialized to vlan 1:
-```
-$ smrt pvid
-(8706, 'pvid', (1, 90))
-(8706, 'pvid', (2, 90))
-(8706, 'pvid', (3, 90))
-(8706, 'pvid', (4, 90))
-(8706, 'pvid', (5, 1))
-(8706, 'pvid', (6, 1))
-(8706, 'pvid', (7, 90))
-(8706, 'pvid', (8, 90))
-(8707, 'vlan_filler', ' ')
-```
-
-### Exemple 4 : add new vlan and pvid
-
-```
-$ smrt vlan --vlan 130 --vlan_name "vlan_test_3" --vlan_member 1,4,5,6 --vlan_tagged 1 --vlan_pvid 4,5,6
-(8704, 'vlan_enabled', '01')
-(8705, 'vlan', [1, '1,2,3,4,5,6,7,8', '', 'Default_VLAN'])
-(8705, 'vlan', [90, '1,2,3,4,5,6,7,8', '', 'LAN'])
-(8705, 'vlan', [100, '1,2,3', '1', 'vlan_test_1'])
-(8705, 'vlan', [130, '1,4,5,6', '1', 'vlan_test_3'])
-(8707, 'vlan_filler', ' ')
-(8706, 'pvid', (1, 90))
-(8706, 'pvid', (2, 90))
-(8706, 'pvid', (3, 90))
-(8706, 'pvid', (4, 130))
-(8706, 'pvid', (5, 130))
-(8706, 'pvid', (6, 130))
-(8706, 'pvid', (7, 90))
-(8706, 'pvid', (8, 90))
-(8707, 'vlan_filler', ' ')
-```
+`python tests/test_smrt.py` runs against a simulated switch, no hardware needed.

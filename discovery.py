@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 import random
 import logging
@@ -37,7 +37,8 @@ def main():
         for ip, mac, header, payload in switches:
             if args.command:
                 p = {x[1]: x[2] for x in payload}
-                cmd = f"./smrt.py --username admin --password admin --host-mac={mac} --ip-address={ip} --switch-mac {p['mac']}"
+                iface = f"-i {args.interface} " if args.interface else ""
+                cmd = f"./smrt.py {iface}--switch-mac {p['mac']}"
                 print(cmd)
             else:
                 print(ip, mac, *payload, sep="\n")

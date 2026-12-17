@@ -81,20 +81,31 @@ class Protocol:
         14:    ('bool',  'is_factory',	0),
         15:    ('hex',   'flash_type',  0),
         512:   ('str',   'username',	0),
+        513:   ('str',   'new_username',	0),
         514:   ('str',   'password',	0),
+        515:   ('str',   'new_password',	0),
+        768:   ('hex',   'config_file',	0),
         773:   ('bool',  'reboot',	1,	"Reboot the device"),
         2304:  ('action','save',	1,	"Saves the current configuration"),
         2305:  ('action','get_token_id',1,	"Unknown"),
         4352:  ('bool',  'igmp_snooping', 0),
         4096:  ('hex',   'ports',	0),
+        4353:  ('hex',   'igmp_groups',	0),
+        4354:  ('bool',  'igmp_suppression', 0),
         4608:  ('hex',   'trunk',	0),
         8192:  ('hex',   'mtu_vlan',	0),
+        8448:  ('bool',  'port_vlan_enabled', 0),
+        8449:  ('hex',   'port_vlan',	0),
+        8450:  ('dec',   'port_vlan_max', 0),
         8704:  ('hex',   'vlan_enabled', 0),
         8705:  ('vlan',  'vlan', 	1,	"Configure VLAN Membership"),
         8706:  ('pvid',  'pvid',	0),
         8707:  ('str',   'vlan_filler',	0),
-        12288: ('bool',  'qos1',	0),
+        12288: ('dec',   'qos1',	0),
         12289: ('hex',   'qos2',	0),
+        12544: ('hex',   'bandwidth_in', 0),
+        12545: ('hex',   'bandwidth_out', 0),
+        12800: ('hex',   'storm',	0),
         16640: ('hex',   'mirror',	0),
         16384: ('stat',  'stats',	0),
         17152: ('bool',  'loop_prev',	0),
@@ -135,18 +146,22 @@ class Protocol:
         vals = struct.unpack(Protocol.header['fmt'], header)
         return dict(zip(names, vals))
 
-    def interpret_payload(payload):
+    def split_tlvs(payload):
+        """Split a payload into [(type, value as bytes)]"""
         results = []
         while len(payload) > len(Protocol.PACKET_END):
-            dtype, dlen = struct.unpack('!hh', payload[0:4])
-            data = payload[4:4+dlen]
-            results.append( (
-                dtype,
-                Protocol.ids_tp[dtype][1],
-                Protocol.interpret_value(data, Protocol.ids_tp[dtype][0])
-                )
-            )
+            dtype, dlen = struct.unpack('!HH', payload[0:4])
+            if 4 + dlen + len(Protocol.PACKET_END) > len(payload):
+                raise ValueError('truncated payload')
+            results.append((dtype, payload[4:4+dlen]))
             payload = payload[4+dlen:]
+        return results
+
+    def interpret_payload(payload):
+        results = []
+        for dtype, data in Protocol.split_tlvs(payload):
+            kind, name = Protocol.ids_tp.get(dtype, ('hex', 'unknown'))[:2]
+            results.append((dtype, name, Protocol.interpret_value(data, kind)))
         return results
 
     def analyze(data):
