@@ -4,7 +4,6 @@ import argparse, getpass, logging, os, re, sys
 from ipaddress import IPv4Address
 
 import switch as sw
-from binary import mac_to_str
 from loglevel import loglevel
 from network import Network, InterfaceProblem, ConnectionProblem
 from protocol import Protocol
@@ -262,8 +261,7 @@ def do_ip(s, a):
     # a fixed address is ignored while DHCP is on
     new = s.set_system(dhcp=bool(a.dhcp), ip=a.address, mask=a.mask, gateway=a.gateway)
     if not a.dry_run:
-        print("new settings sent: " + ("DHCP" if new['dhcp'] else "%(ip)s/%(mask)s gateway %(gateway)s" % new))
-        print("check with: smrt.py info")
+        print("the switch now has %(ip)s/%(mask)s gateway %(gateway)s" % new, "(DHCP)" if new['dhcp'] else '')
 
 
 def do_passwd(s, a):
@@ -323,6 +321,8 @@ def do_get(s, a):
 def build_parser():
     parser = argparse.ArgumentParser(description="Configure TP-Link Easy Smart switches")
     parser.add_argument('--switch-mac', '-s', help="not needed if there is only one switch")
+    parser.add_argument('--broadcast', '-b', action='store_true',
+                        help="send requests (with the login) to the whole network, as earlier versions did")
     parser.add_argument('--interface', '-i', help="network interface, e.g. eth0 or en0")
     parser.add_argument('--username', '-u', default='admin')
     parser.add_argument('--password', '-p', help="better: environment variable SMRT_PASSWORD, or wait for the prompt")
@@ -414,24 +414,31 @@ def build_parser():
     return parser
 
 
-def find_switch(net):
-    net.drain()
-    net.send(Protocol.DISCOVERY, [])
-    found = {mac_to_str(h['switch_mac']): Switch.parse_info(t) for h, t in net.collect(Protocol.SET, 3)}
+def find_switch(net, mac):
+    """Returns (mac, discovery reply)"""
+    found = net.discover(mac) or net.discover(mac)
+    if mac and not found:
+        raise SwitchError("no reply from switch " + mac)
     if len(found) != 1:
-        for mac, info in found.items():
-            print(mac, info.get('name', ''), info.get('ip', ''), file=sys.stderr)
+        for key, tlvs in found.items():
+            info = Switch.parse_info(tlvs)
+            print(key, info.get('name', ''), info.get('ip', ''), file=sys.stderr)
         raise SwitchError("found %d switches%s" % (len(found), ", choose one with -s" if found else ""))
-    return next(iter(found))
+    return next(iter(found.items()))
 
 
 def main(argv=None, network=Network):
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=args.loglevel)
     try:
-        net = network(args.interface, args.switch_mac or "00:00:00:00:00:00")
-        if not args.switch_mac:
-            net.set_switch_mac(find_switch(net))
+        net = network(args.interface, "00:00:00:00:00:00")
+        mac, reply = find_switch(net, args.switch_mac and args.switch_mac.lower().replace('-', ':'))
+        net.set_switch_mac(mac)
+        if not args.broadcast:
+            reason = net.use_unicast(reply)
+            if reason:
+                print("warning: the login is broadcast to the whole network, because the switch "
+                      "cannot be addressed directly: " + reason, file=sys.stderr)
         password = args.password or os.environ.get('SMRT_PASSWORD') or getpass.getpass("Switch password: ")
         s = Switch(net, args.username, password, args.dry_run)
         code = s.login()

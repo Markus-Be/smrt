@@ -10,6 +10,7 @@ class FakeSwitch:
     def __init__(self, protocol):
         self.P = protocol
         self.user, self.pw, self.token = b'admin', b'admin', 77
+        self.unicast, self.seen = True, []  # answers to its own address; (op code, destination)
         self.silent = set()  # settings that are never answered
         self.cable = None  # function: request value -> reply values
         self.sets, self.log, self.lose, self.refuse = 0, [], 0, None

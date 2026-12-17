@@ -7,6 +7,7 @@ Value layouts: https://github.com/davidlukac/escp-go/blob/main/PROTOCOL.md
     3. reads the setting again and compares it.
 """
 import struct
+import time
 from ipaddress import IPv4Address
 
 from binary import byte2ports, mac_to_str
@@ -84,6 +85,7 @@ class Switch:
     def __init__(self, net, username, password, dry_run=False, log=print):
         self.net, self.username, self.password = net, username, password
         self.dry_run, self.log = dry_run, log
+        self.unicast = net.switch_ip is not None
         self.written = False
         self._num_ports = None
 
@@ -226,7 +228,25 @@ class Switch:
             (IP, IPv4Address(new['ip']).packed), (MASK, IPv4Address(new['mask']).packed),
             (GATEWAY, IPv4Address(new['gateway']).packed)])
         self.written = not self.dry_run
+        if self.written and any(new[k] != info[k] for k in ('dhcp', 'ip', 'mask')):
+            new = self.find_again(new)
         return new
+
+    def find_again(self, new):
+        """Wait until the switch has moved to its new address"""
+        mac = mac_to_str(self.net.header['switch_mac'])
+        for _ in range(8):
+            for tlvs in self.net.discover(mac, seconds=2).values():
+                info = self.parse_info(tlvs)
+                if info.get('dhcp') != new['dhcp'] or not new['dhcp'] and info.get('ip') != new['ip']:
+                    continue
+                if self.unicast:
+                    reason = self.net.use_unicast(tlvs)
+                    if reason:
+                        self.log("note: requests are broadcast from now on: " + reason)
+                return info
+            time.sleep(1)
+        raise ConnectionProblem("the switch did not report the new address within 8 tries; look for it with the command info")
 
     def set_password(self, username, password):
         self.command([(PASSWORD, cstr(self.password)), (NEW_USERNAME, cstr(username)),

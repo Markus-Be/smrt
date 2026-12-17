@@ -20,6 +20,7 @@ class Network:
     BROADCAST_ADDR = "255.255.255.255"
     UDP_SEND_TO_PORT = 29808
     UDP_RECEIVE_FROM_PORT = 29809
+    switch_ip = None  # set by use_unicast(): requests go to this address only
 
     def __init__(self, interface=None, switch_mac="00:00:00:00:00:00"):
 
@@ -111,7 +112,10 @@ class Network:
         if self.switch_mac == "ff:ff:ff:ff:ff:ff":
             self.rs.sendto(packet, (Network.BROADCAST_ADDR, Network.UDP_RECEIVE_FROM_PORT))
         else:
-            self.ss.sendto(packet, (Network.BROADCAST_ADDR, Network.UDP_SEND_TO_PORT))
+            # discovery has to reach every switch and carries no login
+            unicast = self.switch_ip and op_code != Protocol.DISCOVERY
+            self.ss.sendto(packet, (self.switch_ip if unicast else Network.BROADCAST_ADDR,
+                                    Network.UDP_SEND_TO_PORT))
 
     def setHeader(self, header):
       self.header = header
@@ -141,6 +145,46 @@ class Network:
     def set_switch_mac(self, mac):
         self.switch_mac = mac
         self.header['switch_mac'] = mac_to_bytes(mac)
+
+    def discover(self, mac=None, seconds=3):
+        """{mac: [(type, bytes)]} of all switches, or only of one as soon as it answers"""
+        self.drain()
+        self.send(Protocol.DISCOVERY, [])
+        found = {}
+        for header, tlvs in self.collect(Protocol.SET, seconds):
+            key = mac_to_str(header['switch_mac'])
+            # a late reply to another request has the same op code, but no MAC in it
+            if not any(t == Protocol.get_id('mac') for t, _ in tlvs):
+                continue
+            if mac is None or key == mac:
+                found[key] = tlvs
+                if mac:
+                    break
+        return found
+
+    def use_unicast(self, tlvs):
+        """Send requests to the switch only, not to everybody: they contain the login.
+
+        `tlvs` is its discovery reply. Returns None, or why broadcast is still used.
+        """
+        self.switch_ip = None
+        raw = dict(tlvs)
+        ip, mask = (raw.get(Protocol.get_id(k), b'') for k in ('ip_addr', 'ip_mask'))
+        if len(ip) != 4 or len(mask) != 4:
+            return "it does not report its IP address"
+        address = socket.inet_ntoa(ip)
+        own = socket.inet_aton(self.ip_address)
+        if any((a ^ b) & m for a, b, m in zip(own, ip, mask)):
+            return "its address %s is not in the network of this computer (%s)" % (address, self.ip_address)
+        self.switch_ip = address
+        for _ in range(2):  # the first packet may get lost while the address is resolved
+            try:
+                self.exchange(Protocol.GET, [(Protocol.get_id('get_token_id'), b'')], seconds=2)
+                return None
+            except (ConnectionProblem, OSError):
+                pass
+        self.switch_ip = None
+        return "it does not answer requests to %s" % address
 
     def drain(self):
         """Throw away late replies, so they are not taken for the next answer"""

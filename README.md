@@ -121,6 +121,15 @@ current state; `./smrt.py COMMAND -h` explains the arguments.
 The long options of earlier versions (`--vlan_name`, `--vlan_member`,
 `--vlan_tagged`, `--vlan_pvid`) still work.
 
+### Who can see the login
+
+Requests go directly to the IP address of the switch, only discovery is
+broadcast. If the switch has an address in another network or does not answer
+there, `smrt.py` warns and broadcasts the requests, as earlier versions always
+did (`-b` forces this). Replies are always broadcast by the switch, but do not
+contain the login. The encryption uses a publicly known key, so do not use the
+password of the switch anywhere else.
+
 ### What is verified
 
 The value layouts come from

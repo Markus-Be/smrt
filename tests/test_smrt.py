@@ -14,7 +14,11 @@ class FakeSocket:
     def gettimeout(self): return self.t
     def settimeout(self, t): self.t = t
     def setblocking(self, b): self.t = None if b else 0
-    def sendto(self, data, addr): self.q += self.sw.handle(data)
+    def sendto(self, data, addr):
+        self.sw.seen.append((Protocol.interpret_header(Protocol.decode(data)[:32])['op_code'], addr[0]))
+        own = '.'.join(map(str, self.sw.sys[4]))
+        if addr[0] == '255.255.255.255' or addr[0] == own and self.sw.unicast:
+            self.q += self.sw.handle(data)
     def recvfrom(self, n):
         if not self.q: raise TimeoutError
         return self.q.pop(0), ('192.168.0.1', 29808)
@@ -27,7 +31,7 @@ class Test(unittest.TestCase):
     def run_cli(self, *argv, ok=True, pw='admin'):
         def net(interface, mac):
             n = Network.__new__(Network)
-            n.switch_mac, n.sequence_id, n.interface = mac, 1, 'x'
+            n.switch_mac, n.sequence_id, n.interface, n.ip_address = mac, 1, 'x', '192.168.0.5'
             n.header = Protocol.header['blank'].copy()
             n.header['host_mac'] = b'\1' * 6
             n.ss = n.rs = FakeSocket(self.sw)
@@ -172,6 +176,33 @@ class Test(unittest.TestCase):
         self.run_cli('igmp', '--suppression', 'on', ok=False)
         self.sw.silent = {4352}
         self.assertIn('1 problem', self.run_cli('check'))
+
+    def targets(self, op_code):
+        return {a for o, a in self.sw.seen if o == op_code}
+
+    def test_unicast(self):
+        BC = '255.255.255.255'
+        for mac in ([], ['-s', '02-02-02-02-02-02']):
+            self.sw.seen.clear()
+            self.assertNotIn('warning', self.run_cli(*mac, 'loop', 'on'))
+            self.assertEqual(self.targets(0), {BC})
+            self.assertEqual(self.targets(1) | self.targets(3), {'192.168.0.1'})
+        self.sw.seen.clear()
+        self.run_cli('-b', 'loop')
+        self.assertEqual(self.targets(3), {BC})
+        # follows the switch to its new address
+        self.sw.seen.clear()
+        self.assertIn('192.168.0.9', self.run_cli('--save', 'ip', '--address', '192.168.0.9'))
+        self.assertEqual(self.targets(3), {'192.168.0.1', '192.168.0.9'})
+        self.assertEqual(self.sw.log, [(2304, b'')])
+        # falls back with a warning
+        self.sw.unicast = False
+        self.sw.seen.clear()
+        self.assertIn('warning: the login is broadcast', self.run_cli('loop'))
+        self.assertEqual(self.targets(3), {BC})
+        self.sw.unicast, self.sw.sys[4] = True, bytes([10, 0, 0, 1])
+        self.assertIn('not in the network', self.run_cli('loop'))
+        self.run_cli('-s', '09:09:09:09:09:09', 'loop', ok=False)
 
     def test_interfaces(self):
         self.assertTrue(list_interfaces())
