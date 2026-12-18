@@ -1,103 +1,141 @@
-"""A simulated switch: keeps settings, checks token and login. Not a real firmware."""
+"""A simulated switch: keeps settings, checks token and login. Not a real firmware"""
 import struct
 
-BC = '255.255.255.255'
+import protocol
+import settings as st
+
+PORTS = range(1, 9)
+
+
+def off_rows(number):
+    return {port: bytes([port]) + bytes(st.LAYOUT[number].size - 1) for port in PORTS}
 
 
 class FakeSwitch:
-    MAC = b'\x02' * 6
+    MAC = '02:02:02:02:02:02'
 
-    def __init__(self, protocol):
-        self.P = protocol
-        self.user, self.pw, self.token = b'admin', b'admin', 77
-        self.unicast, self.seen = True, []  # answers to its own address; (op code, destination)
-        self.silent = set()  # settings that are never answered
-        self.cable = None  # function: request value -> reply values
-        self.sets, self.log, self.lose, self.refuse = 0, [], 0, None
-        n = range(1, 9)
-        self.sys = {1: b'TL-SG108E\0', 2: b'TL-SG108E\0', 3: self.MAC, 7: b'1.1.2 Build 20141017\0',
-                    8: b'TL-SG108E 1.0\0', 9: b'\0', 4: bytes([192, 168, 0, 1]),
-                    5: bytes([255, 255, 255, 0]), 6: bytes([192, 168, 0, 254])}
+    def __init__(self):
+        self.login = [(st.USERNAME, b'admin\0'), (st.PASSWORD, b'admin\0')]
+        self.token = 77
+        self.system = {
+            st.MODEL: b'TL-SG108E\0', st.HOSTNAME: b'TL-SG108E\0', st.MAC: bytes.fromhex('02' * 6),
+            st.FIRMWARE: b'1.1.2 Build 20141017\0', st.HARDWARE: b'TL-SG108E 1.0\0', st.DHCP: b'\0',
+            st.IP: bytes([192, 168, 0, 1]), st.MASK: bytes([255, 255, 255, 0]),
+            st.GATEWAY: bytes([192, 168, 0, 254])}
         self.rows = {
-            4096: {p: bytes([p, 1, 0, 1, 6 if p == 1 else 0, 0, 0]) for p in n},
-            4608: {g: bytes([g, 0, 0, 0, 0]) for g in (1, 2)},
-            4352: {0: b'\0'}, 4354: {0: b'\0'}, 4353: {}, 17152: {0: b'\0'}, 16640: {0: bytes(10)},
-            8192: {0: b'\0\1'}, 8448: {0: b'\1'}, 8449: {1: b'\1\0\0\0\xff'}, 8704: {0: b'\0'},
-            8705: {}, 8706: {p: bytes([p, 0, 1]) for p in n},
-            12288: {0: b'\0'}, 12289: {p: bytes([p, 0]) for p in n},
-            12544: {p: bytes([p]) + bytes(5) for p in n}, 12545: {p: bytes([p]) + bytes(5) for p in n},
-            12800: {p: bytes([p]) + bytes(8) for p in n},
-            16384: {p: bytes([p, 1, 6]) + struct.pack('!IIII', 10, 0, 4000000000, 0) for p in n}}
-
-    def apply(self, t, v):
-        if t in self.sys:
-            self.sys[t] = v
-        elif t == 514:
-            pass  # the old password, checked above
-        elif t == 513:
-            self.user = v[:-1]
-        elif t == 515:
-            self.pw = v[:-1]
-        elif t in (2304, 773):
-            self.log.append((t, v))
-        elif t == 8705:
-            vid, m, tagged = struct.unpack('!HII', v[:10])
-            if self.rows[8704][0] == b'\1':
-                self.rows[t].pop(vid, None)
-                if m:
-                    self.rows[t][vid] = v
-        elif t == 4096:
-            self.rows[t][v[0]] = v[:2] + b'\0' + v[3:4] + b'\0' + v[5:6] + b'\0'
-        elif len(next(iter(self.rows[t].values()))) == 1 or t in (8192, 16640):
-            self.rows[t][0] = v
-            if t == 8704:
-                self.rows[8448][0] = b'\0' if v == b'\1' else self.rows[8448][0]
-                self.rows[8705] = {1: struct.pack('!HII', 1, 255, 0) + b'Default\0'} if v == b'\1' else {}
-        else:
-            self.rows[t][v[0]] = v
+            st.PORT: {port: bytes([port, 1, 0, 1, 6 if port == 1 else 0, 0, 0]) for port in PORTS},
+            st.LAG: {group: bytes([group, 0, 0, 0, 0]) for group in (1, 2)},
+            st.IGMP: {0: b'\0'}, st.IGMP_GROUPS: {}, st.IGMP_SUPPRESSION: {0: b'\0'},
+            st.LOOP: {0: b'\0'}, st.MIRROR: {0: bytes(10)},
+            st.MTU_VLAN: {0: b'\0\1'}, st.PORT_VLAN_MODE: {0: b'\1'}, st.VLAN_MODE: {0: b'\0'},
+            st.PORT_VLAN: {1: b'\1\0\0\0\xff'}, st.VLAN: {},
+            st.PVID: {port: bytes([port, 0, 1]) for port in PORTS},
+            st.QOS_MODE: {0: b'\0'}, st.QOS_PRIORITY: off_rows(st.QOS_PRIORITY),
+            st.RATE_IN: off_rows(st.RATE_IN), st.RATE_OUT: off_rows(st.RATE_OUT), st.STORM: off_rows(st.STORM),
+            st.STATS: {port: struct.pack('!BBBIIII', port, 1, 6, 10, 0, 4000000000, 0) for port in PORTS}}
+        self.config_file = [b'\x23\x89' * 700, b'\1' * 100]
+        self.previous = None     # number of the request before
+        # what happened
+        self.actions = []   # (number, value) of commands that are not settings
+        self.writes = []    # (number, value) of everything that was written
+        self.asked = []     # numbers of all read requests
+        # misbehaviour
+        self.silent = set()      # numbers that are never answered
+        self.lose_once = set()   # numbers whose first answer gets lost
+        self.refuse = {}         # number: error code
+        self.forget = set()      # numbers that are accepted, but not kept
 
     def handle(self, packet):
         """Encoded request -> list of encoded replies"""
-        P = self.P
-        head, body = P.split(P.decode(packet))
-        h, tlvs = P.interpret_header(head), P.split_tlvs(body)
-        if h['op_code'] and h['switch_mac'] != self.MAC:
+        header, tlvs = protocol.decode(packet)
+        own = header['switch_mac'] == self.system[st.MAC]
+        if header['op_code'] != protocol.DISCOVERY and not own:
             return []
-        if self.lose:
-            self.lose -= 1
+        numbers = {number for number, _ in tlvs}
+        if numbers & self.silent:
             return []
-        err, out, frags = 0, [], None
-        if h['op_code'] == 0:
-            out = list(self.sys.items())
-        elif h['op_code'] == 1:
-            t = tlvs[0][0]
-            if t in self.silent:
-                return []
-            if len(tlvs) > 1:
-                err = 1
-            elif t in self.rows:
-                out = [(t, v) for v in self.rows[t].values()]
-            elif t != 2305:
-                err = 1
-            else:
-                out = [(2305, b'')]
-        else:
-            self.sets += 1
-            if h['token_id'] != self.token or tlvs[:2] != [(512, self.user + b'\0'), (514, self.pw + b'\0')]:
-                err = 7503
-            elif self.refuse and len(tlvs) > 2:
-                err = self.refuse
-            elif tlvs[2:] == [(768, b'')]:
-                frags = [[(768, b'\x23\x89' * 700)], [(768, b'\x01' * 100)]]
-            elif tlvs[2:] and tlvs[2][0] == 16896:
-                out = [(16896, v) for v in self.cable(tlvs[2][1])]
-            else:
-                for t, v in tlvs[2:]:
-                    self.apply(t, v)
+        if numbers & self.lose_once:
+            self.lose_once -= numbers
+            return []
+        error, parts = {protocol.DISCOVERY: self.discover, protocol.GET: self.read,
+                        protocol.SET: self.write}[header['op_code']](header, tlvs)
         self.token += 1
-        h.update(switch_mac=self.MAC, op_code=4 if h['op_code'] == 3 else 2, error_code=err, token_id=self.token)
-        replies = []
-        for i, part in enumerate(frags or [out]):
-            h['fragment_offset'] = int(bool(frags) and i == 0)
-            replies.append(P.encode(P.assemble_packet(h, part)))
-        return replies
+        self.previous = tlvs[0][0] if tlvs else None
+        return [protocol.encode(
+            dict(header, switch_mac=self.system[st.MAC], op_code=protocol.REPLY_TO[header['op_code']],
+                 error_code=error, token_id=self.token, fragment_offset=int(part is not parts[-1])), part)
+            for part in parts]
+
+    def discover(self, _header, _tlvs):
+        return 0, [list(self.system.items())]
+
+    def read(self, _header, tlvs):
+        (number, _), = tlvs
+        self.asked.append(number)
+        if number in self.refuse:
+            return self.refuse[number], [[]]
+        if number in self.rows:
+            return 0, [[(number, value) for value in self.rows[number].values()]]
+        return (0 if number in (st.TOKEN, st.SAVE) else 1), [[]]
+
+    def write(self, header, tlvs):
+        if self.previous != st.TOKEN or header['token_id'] != self.token or tlvs[:2] != self.login:
+            return 7503, [[]]
+        changes = tlvs[2:]
+        for number, _ in changes:
+            if number in self.refuse:
+                return self.refuse[number], [[]]
+        if changes == [(st.CONFIG_FILE, b'')]:
+            return 0, [[(st.CONFIG_FILE, part)] for part in self.config_file]
+        if changes and changes[0][0] == st.CABLE:
+            return 0, [[(st.CABLE, value) for value in self.cable(changes[0][1])]]
+        for number, value in changes:
+            self.writes.append((number, value))
+            if number not in self.forget:
+                self.apply(number, value)
+        return 0, [[]]
+
+    def cable(self, request):
+        return [request[:1] + b'\2\0\0\0\x0c'] if request[1:] == b'\1\0\0\0\0' else []
+
+    def apply(self, number, value):
+        if number in self.system:
+            self.system[number] = value
+        elif number == st.NEW_USERNAME:
+            self.login[0] = (st.USERNAME, value)
+        elif number == st.NEW_PASSWORD:
+            self.login[1] = (st.PASSWORD, value)
+        elif number in (st.SAVE, st.REBOOT):
+            self.actions.append((number, value))
+        elif number in (st.VLAN_MODE, st.PORT_VLAN_MODE, st.MTU_VLAN):
+            self.change_mode(number, value)
+        elif number == st.VLAN:
+            self.change_vlan(value)
+        elif number == st.PORT:
+            # LAG, link and actual flow control are reported, not set
+            port, state, _, speed, _, flow, _ = value
+            self.rows[number][port] = bytes([port, state, 2, speed, 6, flow, flow])
+        elif number in (st.RATE_IN, st.RATE_OUT, st.STORM):
+            self.rows[number][value[0]] = value[:1] + b'\0' + value[2:]  # byte 1 is only for writing
+        elif number in st.LAYOUT:
+            self.rows[number][value[0] if st.LAYOUT[number].keyed else 0] = value
+
+    def change_mode(self, number, value):
+        """The three modes exclude each other, and a new one starts with default VLANs"""
+        if value[0]:
+            self.rows[st.VLAN_MODE][0] = self.rows[st.PORT_VLAN_MODE][0] = b'\0'
+            self.rows[st.MTU_VLAN][0] = b'\0\1'
+            self.rows[number][0] = value
+        else:
+            self.rows[number][0] = b'\0' + self.rows[number][0][1:]
+        everything = struct.pack('!HII', 1, 255, 0) + b'Default\0'
+        self.rows[st.VLAN] = {1: everything} if self.rows[st.VLAN_MODE][0] == b'\1' else {}
+        self.rows[st.PORT_VLAN] = {1: b'\1\0\0\0\xff'} if self.rows[st.PORT_VLAN_MODE][0] == b'\1' else {}
+
+    def change_vlan(self, value):
+        if self.rows[st.VLAN_MODE][0] != b'\1':
+            return  # accepted, but not kept
+        vlan, members = struct.unpack('!HI', value[:6])
+        self.rows[st.VLAN].pop(vlan, None)
+        if members:
+            self.rows[st.VLAN][vlan] = value

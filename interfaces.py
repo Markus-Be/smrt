@@ -5,7 +5,6 @@ import socket
 import sys
 
 LINUX = sys.platform.startswith('linux')
-AF_LINK = 17 if LINUX else 18
 IFF_BROADCAST = 0x2
 
 
@@ -19,22 +18,21 @@ IfAddrs._fields_ = [
     ('data', ctypes.c_void_p)]
 
 
-def parse_sockaddr(read, linux=LINUX):
-    """(family, address) from a sockaddr; read(n) returns its first n bytes"""
+def parse_sockaddr(read):
+    """('ip' or 'mac', address) from a sockaddr, or None. read(n) returns its first n bytes"""
     head = read(2)
     # Linux: 16 bit family. BSD: one byte length, one byte family
-    family = int.from_bytes(head, sys.byteorder) if linux else head[1]
+    family = int.from_bytes(head, sys.byteorder) if LINUX else head[1]
     if family == socket.AF_INET:
-        return family, socket.inet_ntoa(read(8)[4:8])
-    if family == (17 if linux else 18):
-        if linux:  # sockaddr_ll: length at 11, address from 12
-            start, length = 12, read(12)[11]
-        else:      # sockaddr_dl: name length at 5, address length at 6, both from 8
-            name, length = read(7)[5:7]
-            start = 8 + name
-        if length == 6:
-            return family, read(start + 6)[start:].hex(':')
-    return family, None
+        return 'ip', socket.inet_ntoa(read(8)[4:8])
+    if LINUX and family == 17:        # sockaddr_ll: length at 11, address from 12
+        start, length = 12, read(12)[11]
+    elif not LINUX and family == 18:  # sockaddr_dl: name length at 5, address length at 6, both from 8
+        name_length, length = read(7)[5:7]
+        start = 8 + name_length
+    else:
+        return None
+    return ('mac', read(start + 6)[start:].hex(':')) if length == 6 else None
 
 
 def list_interfaces():
@@ -48,7 +46,7 @@ def list_interfaces():
         raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
 
     def parse(pointer):
-        return parse_sockaddr(lambda n: ctypes.string_at(pointer, n))
+        return parse_sockaddr(lambda count: ctypes.string_at(pointer, count)) if pointer else None
 
     found = {}
     try:
@@ -56,20 +54,21 @@ def list_interfaces():
         while node:
             entry = node.contents
             info = found.setdefault(os.fsdecode(entry.name), {})
-            if entry.addr:
-                family, address = parse(entry.addr)
-                if family == AF_LINK and address:
-                    info.setdefault('mac', address)
-                elif family == socket.AF_INET and 'ip' not in info:
-                    info['ip'] = address
-                    if entry.flags & IFF_BROADCAST and entry.broadcast:
-                        info['broadcast'] = parse(entry.broadcast)[1]
+            kind, address = parse(entry.addr) or (None, None)
+            if kind and kind not in info:
+                info[kind] = address
+                if kind == 'ip' and entry.flags & IFF_BROADCAST and entry.broadcast:
+                    info['broadcast'] = parse(entry.broadcast)[1]
             node = entry.next
     finally:
         libc.freeifaddrs(first)
     return found
 
 
-if __name__ == '__main__':
+def main():
     for name, info in list_interfaces().items():
-        print(name, info)
+        print(name, *(f'{key}={value}' for key, value in info.items()))
+
+
+if __name__ == '__main__':
+    main()

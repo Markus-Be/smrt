@@ -1,11 +1,9 @@
-#!/usr/bin/env python3
 import argparse
 import logging
-def loglevel(x):
-    try:
-        return getattr(logging, x.upper())
-    except AttributeError:
-        raise argparse.ArgumentTypeError('Select a proper loglevel')
 
-if __name__ == '__main__':
-    pass
+
+def loglevel(name):
+    level = logging.getLevelName(name.upper())
+    if not isinstance(level, int):
+        raise argparse.ArgumentTypeError("unknown log level: " + name)
+    return level

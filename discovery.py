@@ -1,53 +1,40 @@
 #!/usr/bin/env python3
-
-import random
-import logging
+"""List the switches on the network"""
 import argparse
+import logging
+import sys
 
-from protocol import Protocol
-from network import Network, ConnectionProblem, InterfaceProblem
+import describe
+import settings
 from loglevel import loglevel
+from network import InterfaceProblem, Network
 
-logger = logging.getLogger(__name__)
 
-def discover_switches(interface=None):
-    net = Network(interface)
-    net.send(Protocol.DISCOVERY, {})
-    ret = []
-    seen = set()
-    while True:
-        try:
-            header, payload = net.receive()
-            # one reply per switch, even if two interfaces hear it
-            if header['switch_mac'] in seen:
-                continue
-            seen.add(header['switch_mac'])
-            ret.append((net.ip_address, net.host_mac, header, payload))
-        except ConnectionProblem:
-            break
-    return ret
-
-def main():
-    parser = argparse.ArgumentParser()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--interface', '-i')
-    parser.add_argument('--command', '-c', action="store_true")
+    parser.add_argument('--command', '-c', action='store_true', help="show the matching smrt.py command")
     parser.add_argument('--loglevel', '-l', type=loglevel, default='INFO')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     logging.basicConfig(level=args.loglevel)
     try:
-        switches = discover_switches(args.interface)
-    except InterfaceProblem as e:
-        print("Error:", e)
-    else:
-        for ip, mac, header, payload in switches:
-            if args.command:
-                p = {x[1]: x[2] for x in payload}
-                iface = f"-i {args.interface} " if args.interface else ""
-                cmd = f"./smrt.py {iface}--switch-mac {p['mac']}"
-                print(cmd)
-            else:
-                print(ip, mac, *payload, sep="\n")
-                print("-"*16)
+        with Network(args.interface) as net:
+            switches = net.discover(seconds=10)
+            host = net.interface
+    except (InterfaceProblem, OSError) as e:
+        print("Error:", e, file=sys.stderr)
+        return 1
+    for mac, tlvs in switches.items():
+        if args.command:
+            interface = f"-i {args.interface} " if args.interface else ""
+            print(f"./smrt.py {interface}--switch-mac {mac}")
+            continue
+        print(host.ip, host.mac, sep='\n')
+        for number, value in tlvs:
+            print((number, settings.NAMES.get(number, 'unknown'), describe.plain(number, value)))
+        print('-' * 16)
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

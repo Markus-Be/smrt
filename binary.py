@@ -1,45 +1,26 @@
-#!/usr/bin/env python3
+"""Conversions between text and the binary forms used on the wire"""
 
-SEP = ","
-
-def ports2list(ports):
-    if ports is None:
-        l = []
-    else:
-        try:
-            l = [int(x) for x in ports.split(SEP)]
-        except ValueError:
-            l = []
-    return l
-
-def ports2byte(ports):
-    out = 0
-    l = ports2list(ports)
-    if l == []:
-        out = 0
-    else:
-        for i in l:
-            out |= (1 << (int(i) - 1))
-    return out
-
-def byte2ports(byte):
-    out = []
-    for i in range(32):
-        if byte % 2:
-            out.append(str(i + 1))
-        byte >>= 1
-    return SEP.join(out)
 
 def mac_to_bytes(mac):
     return bytes(int(byte, 16) for byte in mac.split(':'))
 
+
 def mac_to_str(mac):
-    return ':'.join(format(s, '02x') for s in mac)
+    return mac.hex(':')
 
 
-if __name__ == '__main__':
-    a = ports2byte("1,2,5,6,8,12,15")
-    print(a, byte2ports(a))
-    print(ports2list("1,2"))
-    m = mac_to_bytes("ba:ff:ee:ff:ac:ee")
-    print(mac_to_str(m))
+def ports_to_mask(ports):
+    """Port n is bit n-1"""
+    return sum(1 << (port - 1) for port in set(ports))
+
+
+def mask_to_ports(mask):
+    return [bit + 1 for bit in range(mask.bit_length()) if mask >> bit & 1]
+
+
+def to_cstring(text):
+    return text.encode('ascii') + b'\x00'
+
+
+def from_cstring(value):
+    return value.split(b'\x00', 1)[0].decode('ascii', 'replace')

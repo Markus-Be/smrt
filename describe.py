@@ -1,121 +1,196 @@
-"""Raw setting values as text. Unknown or unexpected values stay hexadecimal"""
+"""Setting values as text. Unknown or unexpected values stay hexadecimal"""
 import struct
 from ipaddress import IPv4Address
 
-import switch as sw
-from binary import mac_to_str
+import settings as st
+from binary import from_cstring, mac_to_str, mask_to_ports
 
 LABELS = {
-    1: 'Model', 2: 'Name', 3: 'MAC address', 4: 'IP address', 5: 'Network mask', 6: 'Gateway',
-    7: 'Firmware', 8: 'Hardware', 9: 'DHCP', 10: 'Number of ports', 11: 'Management VLAN', 12: 'LEDs',
-    13: 'Save automatically', 14: 'Factory settings', 15: 'Flash type', 16: 'Capability',
-    sw.PORT: 'Ports', sw.IGMP: 'IGMP snooping', sw.IGMP_GROUPS: 'IGMP groups',
-    sw.IGMP_SUPPRESSION: 'IGMP report suppression', sw.LAG: 'LAGs', sw.MTU_VLAN: 'MTU VLAN',
-    sw.PORT_VLAN_MODE: 'Port based VLAN', sw.PORT_VLAN: 'Port based VLANs',
-    8450: 'Port based VLANs, maximum', sw.VLAN_MODE: '802.1Q VLAN', sw.VLAN: '802.1Q VLANs',
-    sw.PVID: 'PVID (VLAN of untagged packets)', 8707: '802.1Q VLANs, maximum',
-    sw.QOS_MODE: 'QoS mode', sw.QOS_PRIORITY: 'QoS priority', sw.RATE_IN: 'Ingress limit',
-    sw.RATE_OUT: 'Egress limit', sw.STORM: 'Storm control', sw.STATS: 'Packet counters',
-    sw.MIRROR: 'Port mirroring', sw.CABLE: 'Cable test', sw.LOOP: 'Loop prevention',
+    st.MODEL: 'Model', st.HOSTNAME: 'Name', st.MAC: 'MAC address', st.IP: 'IP address',
+    st.MASK: 'Network mask', st.GATEWAY: 'Gateway', st.FIRMWARE: 'Firmware',
+    st.HARDWARE: 'Hardware', st.DHCP: 'DHCP', st.NUM_PORTS: 'Number of ports',
+    st.MANAGEMENT_VLAN: 'Management VLAN', st.LED: 'LEDs', st.AUTO_SAVE: 'Save automatically',
+    st.FACTORY: 'Factory settings', st.FLASH_TYPE: 'Flash type', st.CAPABILITY: 'Capability',
+    st.PORT: 'Ports', st.IGMP: 'IGMP snooping', st.IGMP_GROUPS: 'IGMP groups',
+    st.IGMP_SUPPRESSION: 'IGMP report suppression', st.LAG: 'LAGs', st.MTU_VLAN: 'MTU VLAN',
+    st.PORT_VLAN_MODE: 'Port based VLAN', st.PORT_VLAN: 'Port based VLANs',
+    st.PORT_VLAN_MAX: 'Port based VLANs, maximum', st.VLAN_MODE: '802.1Q VLAN',
+    st.VLAN: '802.1Q VLANs', st.PVID: 'PVID (VLAN of untagged packets)',
+    st.VLAN_MAX: '802.1Q VLANs, maximum', st.QOS_MODE: 'QoS mode',
+    st.QOS_PRIORITY: 'QoS priority', st.RATE_IN: 'Ingress limit', st.RATE_OUT: 'Egress limit',
+    st.STORM: 'Storm control', st.STATS: 'Packet counters', st.MIRROR: 'Port mirroring',
+    st.CABLE: 'Cable test', st.LOOP: 'Loop prevention',
 }
-TEXT, ADDRESS, NUMBER = {1, 2, 7, 8}, {4, 5, 6}, {10, 8450, 8707}
-SWITCHES = {9, 12, 13, 14, sw.IGMP, sw.IGMP_SUPPRESSION, sw.PORT_VLAN_MODE, sw.VLAN_MODE, sw.LOOP}
+PRIORITIES = {0: '1 (lowest)', 1: '2', 2: '3', 3: '4 (highest)'}
+QOS_MODES = {0: 'by port', 1: 'by 802.1p tag', 2: 'by DSCP and 802.1p tag'}
+
+# ---- formatters: the text of one row; an exception means that the value does not fit ----
 
 
 def ranges(ports):
     """[1, 2, 3, 5] -> '1-3,5'"""
     parts = []
-    for p in sorted(set(ports)):
-        if parts and parts[-1][1] == p - 1:
-            parts[-1][1] = p
+    for port in sorted(set(ports)):
+        if parts and parts[-1][1] == port - 1:
+            parts[-1][1] = port
         else:
-            parts.append([p, p])
-    return ','.join(str(a) if a == b else '%d-%d' % (a, b) for a, b in parts) or 'none'
+            parts.append([port, port])
+    return ','.join(str(a) if a == b else f'{a}-{b}' for a, b in parts) or 'none'
 
 
-def on_off(value):
-    return {0: 'off', 1: 'on'}[value]
+def mask_text(mask):
+    return ranges(mask_to_ports(mask))
 
 
-def rate(value):
-    return '%d kbit/s' % value if value else 'unlimited'
+def number_text(value):
+    return str(int.from_bytes(value, 'big'))
 
 
-def describe(dtype, v):
-    """(port or None, text) of one row; raises an exception if the value does not fit"""
-    if dtype in TEXT:
-        return None, v.split(b'\x00', 1)[0].decode('ascii')
-    if dtype in ADDRESS:
-        return None, str(IPv4Address(v))
-    if dtype in NUMBER:
-        return None, str(int.from_bytes(v, 'big'))
-    if dtype in SWITCHES:
-        value, = v
-        return None, on_off(value)
-    if dtype == 3:
-        return None, mac_to_str(v)
-    if dtype == sw.PORT:
-        port, state, lag, speed, link, flow, _ = v
-        return port, '%s, speed %s, link %s, flow control %s%s' % (
-            on_off(state), sw.SPEED_NAMES[speed], sw.SPEED_NAMES[link], on_off(flow),
-            ', LAG %d' % lag if lag else '')
-    if dtype == sw.STATS:
-        port, _, _, tx, tx_bad, rx, rx_bad = struct.unpack('!BBBIIII', v)
-        if not (tx or tx_bad or rx or rx_bad):
-            return port, 'nothing sent or received'
-        share = ' (%.1f %%)' % (100 * rx_bad / (rx + rx_bad)) if rx_bad else ''
-        return port, 'sent %d good, %d bad; received %d good, %d bad%s' % (tx, tx_bad, rx, rx_bad, share)
-    if dtype == sw.PVID:
-        return struct.unpack('!B', v[:1])[0], 'VLAN %d' % struct.unpack('!H', v[1:])
-    if dtype == sw.QOS_PRIORITY:
-        port, priority = v
-        return port, {0: '1 (lowest)', 1: '2', 2: '3', 3: '4 (highest)'}[priority]
-    if dtype in (sw.RATE_IN, sw.RATE_OUT):
-        port, _, value = struct.unpack('!BBI', v)
-        return port, rate(value)
-    if dtype == sw.STORM:
-        port, _, *flags, value = struct.unpack('!BBBBBI', v)
-        types = [n for n, f in zip(sw.STORM_TYPES, flags) if f]
-        return port, '%s limited to %s' % (', '.join(types), rate(value)) if types and value else 'off'
-    if dtype in (sw.LAG, sw.PORT_VLAN):
-        number, members = struct.unpack('!BI', v)
-        return None, '%s %d: ports %s' % ('LAG' if dtype == sw.LAG else 'VLAN', number, ranges(sw.unmask(members)))
-    if dtype == sw.VLAN:
-        number, members, tagged = struct.unpack('!HII', v[:sw.VLAN_HEAD])
-        members, tagged = sw.unmask(members), sw.unmask(tagged)
-        return None, 'VLAN %d "%s": untagged %s, tagged %s' % (
-            number, v[sw.VLAN_HEAD:].split(b'\x00', 1)[0].decode('ascii'),
-            ranges(p for p in members if p not in tagged), ranges(tagged))
-    if dtype == sw.MTU_VLAN:
-        state, uplink = v
-        return None, 'on, uplink port %d' % uplink if state else 'off'
-    if dtype == sw.QOS_MODE:
-        mode, = v
-        return None, {0: 'by port', 1: 'by 802.1p tag', 2: 'by DSCP and 802.1p tag'}[mode]
-    if dtype == sw.MIRROR:
-        state, dest, ingress, egress = struct.unpack('!BBII', v)
-        return None, 'to port %d: ingress of %s, egress of %s' % (
-            dest, ranges(sw.unmask(ingress)), ranges(sw.unmask(egress))) if state else 'off'
-    if dtype == sw.IGMP_GROUPS:
-        ip, vlan, ports = struct.unpack('!4sHI', v)
-        return None, '%s in VLAN %d: ports %s' % (IPv4Address(ip), vlan, ranges(sw.unmask(ports)))
-    raise ValueError('unknown setting')
+def address_text(value):
+    return str(IPv4Address(value))
 
 
-def lines(dtype, values):
+def switch_text(value):
+    state, = value
+    return {0: 'off', 1: 'on'}[state]
+
+
+def rate_text(rate):
+    return f'{rate} kbit/s' if rate else 'unlimited'
+
+
+def port_text(value):
+    _, state, lag, speed, link, flow, _ = value
+    group = f', LAG {lag}' if lag else ''
+    return (f'{switch_text([state])}, speed {st.SPEED_NAMES[speed]}, link {st.SPEED_NAMES[link]}, '
+            f'flow control {switch_text([flow])}{group}')
+
+
+def stats_text(value):
+    *_, sent, sent_bad, received, received_bad = struct.unpack('!BBBIIII', value)
+    if not any((sent, sent_bad, received, received_bad)):
+        return 'nothing sent or received'
+    share = f' ({100 * received_bad / (received + received_bad):.1f} %)' if received_bad else ''
+    return f'sent {sent} good, {sent_bad} bad; received {received} good, {received_bad} bad{share}'
+
+
+def pvid_text(value):
+    return f"VLAN {struct.unpack('!BH', value)[1]}"
+
+
+def priority_text(value):
+    _, priority = value
+    return PRIORITIES[priority]
+
+
+def limit_text(value):
+    return rate_text(struct.unpack('!BBI', value)[2])
+
+
+def storm_text(value):
+    _, _, *flags, rate = struct.unpack('!BBBBBI', value)
+    types = [name for name, flag in zip(st.STORM_TYPES, flags) if flag]
+    return f"{', '.join(types)} limited to {rate_text(rate)}" if types and rate else 'off'
+
+
+def lag_text(value):
+    group, members = struct.unpack('!BI', value)
+    return f'LAG {group}: ports {mask_text(members)}'
+
+
+def port_vlan_text(value):
+    vlan, members = struct.unpack('!BI', value)
+    return f'VLAN {vlan}: ports {mask_text(members)}'
+
+
+def vlan_text(value):
+    vlan, members, tagged = struct.unpack('!HII', value[:st.VLAN_HEAD])
+    name = from_cstring(value[st.VLAN_HEAD:])
+    return f'VLAN {vlan} "{name}": untagged {mask_text(members & ~tagged)}, tagged {mask_text(tagged)}'
+
+
+def mtu_vlan_text(value):
+    state, uplink = value
+    return f'on, uplink port {uplink}' if state else 'off'
+
+
+def qos_mode_text(value):
+    mode, = value
+    return QOS_MODES[mode]
+
+
+def mirror_text(value):
+    state, target, ingress, egress = struct.unpack('!BBII', value)
+    if not state:
+        return 'off'
+    return f'to port {target}: ingress of {mask_text(ingress)}, egress of {mask_text(egress)}'
+
+
+def igmp_text(value):
+    return '; '.join(f'{address_text(ip)} in VLAN {vlan}: ports {mask_text(ports)}'
+                     for ip, vlan, ports in struct.iter_unpack('!4sHI', value))
+
+
+def cable_text(value):
+    _, state, *length = value
+    return f"{st.CABLE_STATES[state]}, {number_text(bytes(length))} m"
+
+
+FORMATTERS = {
+    st.MODEL: from_cstring, st.HOSTNAME: from_cstring, st.FIRMWARE: from_cstring,
+    st.HARDWARE: from_cstring, st.MAC: mac_to_str, st.IP: address_text, st.MASK: address_text,
+    st.GATEWAY: address_text, st.DHCP: switch_text, st.NUM_PORTS: number_text,
+    st.LED: switch_text, st.AUTO_SAVE: switch_text, st.FACTORY: switch_text,
+    st.PORT: port_text, st.IGMP: switch_text, st.IGMP_GROUPS: igmp_text,
+    st.IGMP_SUPPRESSION: switch_text, st.LAG: lag_text, st.MTU_VLAN: mtu_vlan_text,
+    st.PORT_VLAN_MODE: switch_text, st.PORT_VLAN: port_vlan_text, st.PORT_VLAN_MAX: number_text,
+    st.VLAN_MODE: switch_text, st.VLAN: vlan_text, st.PVID: pvid_text, st.VLAN_MAX: number_text,
+    st.QOS_MODE: qos_mode_text, st.QOS_PRIORITY: priority_text, st.RATE_IN: limit_text,
+    st.RATE_OUT: limit_text, st.STORM: storm_text, st.STATS: stats_text, st.MIRROR: mirror_text,
+    st.CABLE: cable_text, st.LOOP: switch_text,
+}
+PER_PORT = {st.PORT, st.PVID, st.QOS_PRIORITY, st.RATE_IN, st.RATE_OUT, st.STORM, st.STATS, st.CABLE}
+
+# ---- settings ----
+
+
+def format_value(number, value):
+    """Text of one value, None if it cannot be read"""
+    try:
+        return FORMATTERS[number](value)
+    except (KeyError, ValueError, struct.error):
+        return None
+
+
+def plain(number, value):
+    if number in st.SECRETS:
+        return '(hidden)'
+    text = format_value(number, value)
+    return 'raw ' + value.hex(':') if text is None else text
+
+
+def lines(number, values):
     """Text lines of one setting; ports with the same value share a line"""
-    out, groups = [], {}
-    for v in filter(None, values):
-        try:
-            port, text = describe(dtype, v)
-        except (ValueError, KeyError, struct.error):
-            port, text = None, 'raw ' + v.hex(':')
-        if port is None:
-            out.append(text)
+    rows, ports = [], {}
+    for value in filter(None, values):
+        text = plain(number, value)
+        if number in PER_PORT and not text.startswith('raw '):
+            ports.setdefault(text, []).append(value[0])
         else:
-            groups.setdefault(text, []).append(port)
-    out += ['port %s: %s' % (ranges(ports), text) for text, ports in groups.items()]
-    label = '%s [%d]' % (LABELS.get(dtype, '*** unknown ***'), dtype)
-    if len(out) == 1:
-        return ['%s: %s' % (label, out[0])]
-    return [label + ':' + ('' if out else ' no entries')] + ['    ' + line for line in out]
+            rows.append(text)
+    rows += [f'port {ranges(members)}: {text}' for text, members in ports.items()]
+    label = f"{LABELS.get(number, st.NAMES.get(number, '*** unknown ***'))} [{number}]:"
+    if not rows:
+        return [label + ' no entries']
+    if len(rows) == 1:
+        return [f'{label} {rows[0]}']
+    return [label, *('    ' + row for row in rows)]
+
+
+def reply_lines(tlvs, shown=()):
+    """Text lines of all settings in a reply, except for the numbers in `shown`"""
+    grouped = {}
+    for number, value in tlvs:
+        if number not in shown:
+            grouped.setdefault(number, []).append(value)
+    return [line for number, values in grouped.items() for line in lines(number, values)]

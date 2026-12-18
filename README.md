@@ -23,14 +23,13 @@ $ ./discovery.py
 
 ### Multiple interfaces
 
-If more than one interface, error message gives the list:
+If more than one interface can be used, the error message gives the list:
 
 ```
-Error: more than 1 interface. Use -i or --interface to specify the name
+Error: found 2 usable interfaces. Use -i or --interface to specify the name
 Interfaces:
-    'enp3s0'
-    'virbr0'
-    'virbr0-nic'
+    enp3s0 192.168.9.36
+    virbr0 192.168.122.1
 ```
 
 ### Default output
@@ -43,27 +42,27 @@ $ ./discovery.py -i enp3s0
 Output (found 2 switches):
 ```
 192.168.9.36
-ba.ff.ee.ff.ac.ee
+ba:ff:ee:ff:ac:ee
 (1, 'type', 'TL-SG108E')
 (2, 'hostname', 'sg108ev4')
 (3, 'mac', '01:01:01:01:01:01')
 (7, 'firmware', '1.0.0 Build 20181120 Rel.40749')
 (8, 'hardware', 'TL-SG108E 4.0')
-(9, 'dhcp', False)
-(4, 'ip_addr', IPv4Address('192.168.9.202'))
-(5, 'ip_mask', IPv4Address('255.255.255.0'))
-(6, 'gateway', IPv4Address('192.168.9.1'))
-(13, 'auto_save', True)
+(9, 'dhcp', 'off')
+(4, 'ip_addr', '192.168.9.202')
+(5, 'ip_mask', '255.255.255.0')
+(6, 'gateway', '192.168.9.1')
+(13, 'auto_save', 'on')
 ----------------
 (1, 'type', 'TL-SG108E')
 (2, 'hostname', 'sg108ev1')
 (3, 'mac', '02:02:02:02:02:02')
 (7, 'firmware', '1.1.2 Build 20141017 Rel.50749')
 (8, 'hardware', 'TL-SG108E 1.0')
-(9, 'dhcp', False)
-(4, 'ip_addr', IPv4Address('192.168.9.203'))
-(5, 'ip_mask', IPv4Address('255.255.255.0'))
-(6, 'gateway', IPv4Address('192.168.9.1'))
+(9, 'dhcp', 'off')
+(4, 'ip_addr', '192.168.9.203')
+(5, 'ip_mask', '255.255.255.0')
+(6, 'gateway', '192.168.9.1')
 ```
 
 ### Command output with -c
@@ -72,16 +71,16 @@ With switch `-c` or `--command`, output gives the syntax for using smrt with rig
 
 ```
 $ ./discovery.py -i enp3s0 -c
-./smrt.py --username admin --password admin -i enp3s0 --switch-mac 01:01:01:01:01:01
-./smrt.py --username admin --password admin -i enp3s0 --switch-mac 02:02:02:02:02:02
+./smrt.py -i enp3s0 --switch-mac 01:01:01:01:01:01
+./smrt.py -i enp3s0 --switch-mac 02:02:02:02:02:02
 ```
 
 ### Alias
 
-After discovery, setting an shell alias reduces command size
+After discovery, setting a shell alias reduces command size
 
 ```
-$ alias smrt='python ~/smrt/smrt.py --switch-mac 60:E3:27:83:25:3F  -i eth0 --username admin --password admin'
+$ alias smrt='~/smrt/smrt.py -i eth0'
 ```
 
 ## smrt.py
@@ -120,7 +119,8 @@ current state; `./smrt.py COMMAND -h` explains the arguments.
 | `get` | raw value by name or number: `get mirror`, `get 8707`, `get -H vlan` |
 
 The long options of earlier versions (`--vlan_name`, `--vlan_member`,
-`--vlan_tagged`, `--vlan_pvid`) still work.
+`--vlan_tagged`, `--vlan_pvid`) still work. `--member` and `--tagged` replace the
+whole list; `--tagged none` removes all tags.
 
 ### Who can see the login
 
@@ -129,7 +129,8 @@ broadcast. If the switch has an address in another network or does not answer
 there, `smrt.py` warns and broadcasts the requests, as earlier versions always
 did (`-b` forces this). Replies are always broadcast by the switch, but do not
 contain the login. The encryption uses a publicly known key, so do not use the
-password of the switch anywhere else.
+password of the switch anywhere else. Debug output (`-l debug`) does not show the
+login.
 
 ### What is verified
 
@@ -156,6 +157,21 @@ TL-SG108E v1, according to its manual: two or more mirrored ports only with
 `--ingress`; QoS modes `port` and `8021p` only; VLAN 1 cannot be changed;
 changes are lost on reboot unless they are saved.
 
-### Tests
+### Code and tests
 
-`python tests/test_smrt.py` runs against a simulated switch, no hardware needed.
+| File | Content |
+| --- | --- |
+| `smrt.py` | arguments, connection, errors |
+| `commands.py` | what the commands do and print |
+| `switch.py` | reading, writing and verifying settings |
+| `describe.py` | values as text |
+| `settings.py` | numbers, names, layouts, error codes |
+| `network.py`, `interfaces.py` | sockets, matching of replies, network interfaces |
+| `protocol.py`, `binary.py` | packets, encryption, conversions |
+| `discovery.py`, `tp_analyse.py` | list switches, show traffic |
+
+```
+$ python3 -m unittest discover -s tests
+```
+
+runs against a simulated switch (`tests/fake_switch.py`), no hardware needed.
