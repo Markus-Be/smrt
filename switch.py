@@ -19,6 +19,7 @@ READ_ATTEMPTS = 3
 SCAN_TIMEOUT = 0.5
 SCAN_ALIVE_CHECK = 16  # after so many silent numbers
 MOVE_ATTEMPTS = 8
+BACKUP_ROUNDS = 6  # the config file is downloaded this often, see backup()
 MAX_VLAN = 4094
 VLAN_MODES = {'8021q': st.VLAN_MODE, 'port': st.PORT_VLAN_MODE, 'mtu': st.MTU_VLAN}
 
@@ -545,14 +546,29 @@ class Switch:
         except ConnectionProblem:
             self.log("note: no reply, which is normal if the switch reboots at once")
 
+    def download_config(self):
+        return b''.join(value for number, value in self.command([(st.CONFIG_FILE, b'')])
+                        if number == st.CONFIG_FILE)
+
     def backup(self):
-        """The configuration file. Packets can get lost, so it is downloaded twice"""
-        first, second = (b''.join(value for number, value in self.command([(st.CONFIG_FILE, b'')])
-                                  if number == st.CONFIG_FILE) for _ in range(2))
+        """The configuration file. Single packets get lost over UDP, so it is downloaded
+        several times; the longest file that arrives at least twice wins. A lost packet
+        shows up as a shorter file or as a reply that never comes, and a short download
+        that happens to repeat cannot hide a complete one, which is longer."""
         if self.dry_run:
+            self.download_config()
             return b''
-        if not first:
+        counts = {}
+        for _ in range(BACKUP_ROUNDS):
+            try:
+                data = self.download_config()
+            except ConnectionProblem:
+                continue
+            if data:
+                counts[data] = counts.get(data, 0) + 1
+        agreed = [data for data, count in counts.items() if count >= 2]
+        if agreed:
+            return max(agreed, key=len)
+        if not counts:
             raise SwitchError("the switch sent no configuration file")
-        if first != second:
-            raise SwitchError("two downloads differ, please try again")
-        return first
+        raise SwitchError("could not download the configuration file reliably, please try again")

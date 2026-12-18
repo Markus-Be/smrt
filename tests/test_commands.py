@@ -542,7 +542,28 @@ class SystemTest(SwitchTest):
             self.switch.config_file = [*self.switch.config_file[:-1], bytes([header['sequence_id'] % 256])]
             return write(header, tlvs)
         self.switch.write = changing
-        self.fails('two downloads differ', 'backup', self.path('config'))
+        self.fails('could not download the configuration file', 'backup', self.path('config'))
+
+    def test_backup_retries(self):
+        """Lost packets, like on a TL-SG108E v1, do not fail the download"""
+        self.switch.lose_once = {st.CONFIG_FILE}   # the first download gets no reply
+        self.assertIn('1500 bytes written', self.run_smrt('backup', self.path('config')))
+
+    def test_backup_prefers_the_complete_file(self):
+        """A short download that repeats must not hide the complete, longer one"""
+        full, calls = self.switch.config_file, []
+        write = self.switch.write
+
+        def mixed(header, tlvs):
+            if tlvs[2:] == [(st.CONFIG_FILE, b'')]:
+                calls.append(1)
+                self.switch.config_file = [b'short'] if len(calls) <= 2 else full  # first two rounds lose a packet
+            return write(header, tlvs)
+        self.switch.write = mixed
+        path = self.path('config')
+        self.run_smrt('backup', path)
+        with open(path, 'rb') as file:
+            self.assertEqual(file.read(), b''.join(full))
 
 
 class SafetyTest(SwitchTest):
