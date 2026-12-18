@@ -144,9 +144,10 @@ and after each write the value is read back and compared.
 Tested on a TL-SG108E v1 (firmware 1.1.2 Build 20141017): `check` knows the
 format of every setting except the IGMP report suppression, which this switch
 does not have. `scan --all` found no unknown setting; LED switch (12) and
-management VLAN (11) of newer models do not answer. `cable`, `loop`, `save`,
-`vlan-mode 8021q` and `vlan` (tagged) work, and saved settings survive a power
-cycle. The other write commands were not tried there.
+management VLAN (11) of newer models do not answer. These commands work, and
+saved settings survive a power cycle: `cable`, `loop`, `save`, `vlan-mode 8021q`,
+`vlan` (tagged), `port --speed`, `bandwidth --ingress`, `qos --priority`. The
+other write commands were not tried there.
 
 Experimental: `reboot` and `backup`. The cable test follows
 [pull request 12](https://github.com/philippechataignon/smrt/pull/12).
